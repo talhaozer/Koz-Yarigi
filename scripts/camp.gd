@@ -1,0 +1,80 @@
+extends Area2D
+const Enemy = preload("res://scenes/enemy.tscn")
+const RESPAWN = 35.0
+const LEASH = 242.0
+var game
+var kind := 0
+var fighters := []
+var engaged := false
+var cooldown := 0.0
+var strike_grace := 0.0
+
+func _ready():
+	collision_layer = 0
+	collision_mask = 2
+	var collider := CollisionShape2D.new()
+	var zone := CircleShape2D.new()
+	zone.radius = 128
+	collider.shape = zone
+	add_child(collider)
+	body_entered.connect(entered)
+	populate()
+
+func populate():
+	engaged = false
+	var count: int = [4,1,1,3,1][kind]
+	for i in count:
+		var foe = Enemy.instantiate()
+		foe.camp = self
+		foe.player = game.player
+		foe.small = i>0
+		foe.home = global_position
+		if i>0:
+			foe.home += Vector2.from_angle((i-1)*TAU/(count-1)+0.48)*37
+		foe.position = foe.home
+		foe.hit.connect(game.on_hit)
+		fighters.append(foe)
+		game.actors.add_child(foe)
+
+func entered(body):
+	if body==game.player and not body.hidden_from_enemies() and cooldown<=0:
+		engaged = true
+
+func alert():
+	engaged = true
+	strike_grace = 1.7
+
+func lost(foe):
+	fighters.erase(foe)
+	game.drop_relic(game.quests.roll_gem(),foe.position)
+	if fighters.is_empty():
+		engaged = false
+		cooldown = RESPAWN if kind!=4 else 0.0
+		if kind==4:
+			game.quests.slain = true
+		else:
+			game.quests.clears += 1
+		strike_grace = 0
+	game.scatter(foe.reward,foe.position)
+
+func _physics_process(delta):
+	if game.ended or game.locked or (kind==4 and game.quests.slain):
+		return
+	if cooldown>0:
+		cooldown = maxf(0,cooldown-delta)
+		if cooldown<=0:
+			populate()
+		queue_redraw()
+		return
+	strike_grace = maxf(0,strike_grace-delta)
+	if game.player.hidden_from_enemies():
+		return
+	if overlaps_body(game.player):
+		engaged = true
+	elif global_position.distance_to(game.player.global_position)>LEASH and strike_grace<=0:
+		engaged = false
+
+func _draw():
+	if cooldown>0:
+		draw_arc(Vector2.ZERO,19,-PI/2,-PI/2+TAU*cooldown/RESPAWN,40,Color("ffd393"),2)
+		draw_string(ThemeDB.fallback_font,Vector2(-16,4),str(ceili(cooldown)),HORIZONTAL_ALIGNMENT_CENTER,32,11,Color.WHITE)
