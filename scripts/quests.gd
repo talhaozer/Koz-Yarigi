@@ -76,6 +76,7 @@ func equip(id: int,game):
 	refresh_health(game.player)
 	note = title(id,game.player.role)+(" çıkarıldı" if remove else " kuşanıldı")
 	game.sound.play("equip")
+	game.drops.record("equip",id)
 
 func icon(id: int) -> Texture2D:
 	var rows: Array = [
@@ -87,10 +88,10 @@ func icon(id: int) -> Texture2D:
 		rows[i] = rows[i].replace("x",["a","A","y","T"][MAT[id]]).replace("X",["v","a","o","t"][MAT[id]])
 	return Art.icon(rows,"armor"+str(id))
 
-func act(id: int,index: int,game):
+func act(id: int,index: int,game,mirror: bool=false):
 	if index<0 or index>=dialogue(id,game)[1].size():
 		return
-	var bag: Array = game.stats.bag
+	var bag: Array = inventory.inventory_data.bag
 	if id==0:
 		if index==3:
 			if game.kills-spent<6:
@@ -106,7 +107,9 @@ func act(id: int,index: int,game):
 			bag[t[0]] -= t[1]
 			bag[t[2]] += 1
 		note = "Takas tamamlandı."
-		game.sound.play("trade")
+		if not mirror:
+			game.drops.record("trade",index)
+			game.sound.play("trade")
 		return
 	if not active[id]:
 		active[id] = true
@@ -140,6 +143,9 @@ func act(id: int,index: int,game):
 		31: bag[0] += 3
 		40: bag[2] += 2
 		41: owned[2] = true
+	if mirror:
+		return
+	game.drops.record("reward",id)
 	var hero = game.player
 	refresh_health(hero)
 	if id==3 and tier==2:
@@ -206,7 +212,7 @@ func progress(req: Array,game) -> int:
 	match req[0]:
 		"book": return int(books[req[1]])
 		"gem": return gems[req[1]]
-		"potion": return game.stats.bag[req[1]]
+		"potion": return inventory.inventory_data.bag[req[1]]
 		"guard": return int(slain)
 		"dragon": return dragons
 		"cost": return 10 if game.player.max_health>10 and not sacrificed else 0

@@ -33,6 +33,9 @@ var hit_claw := false
 
 func _ready():
 	game = player.game
+	max_health = 1800 if game.coop.active else 1000
+	health = max_health
+	bar.max_value = max_health
 	goal = position
 	for sign_x in [-1,1]:
 		var wing := DrakeArt.part(rig,DrakeArt.WING,"drake_wing",Vector2(0,-9),sign_x<0)
@@ -93,6 +96,9 @@ func apply_hit(amount: float,hp: float,_dir: Vector2,_push: float):
 		targets.clear()
 		queue_redraw()
 		defeated.emit(global_position)
+		if not game.in_arena:
+			queue_free()
+			return
 		var tw := create_tween()
 		tw.tween_property(rig,"modulate",Color("ff672b"),0.21)
 		tw.tween_property(rig,"scale",Vector2(1.18,0.15),0.38)
@@ -121,6 +127,8 @@ func mirror(row: Array,include_health: bool):
 	player = game.player if row[12]==multiplayer.get_unique_id() else game.coop.partner
 
 func _physics_process(delta):
+	if game.frozen(2):
+		return
 	if not multiplayer.is_server():
 		position = position.lerp(goal,1-exp(-delta*27))
 		clock += delta
@@ -133,7 +141,7 @@ func _physics_process(delta):
 		animate_parts()
 		queue_redraw()
 		return
-	var focus = game.coop.nearest(position) if game.coop.active else player
+	var focus = game.coop.nearest(position,2) if game.coop.active else player
 	if focus!=null:
 		player = focus
 	if not game.coop.active and player.hp<=0:
@@ -175,7 +183,7 @@ func _physics_process(delta):
 	if fireball.visible:
 		var start := fireball.global_position
 		fireball.global_position += fire_dir*174*delta
-		for victim in ([game.player,game.coop.partner] if game.coop.active else [player]):
+		for victim in (game.coop.living(2) if game.coop.active else [player]):
 			var closest := Geometry2D.get_closest_point_to_segment(victim.global_position,start,fireball.global_position)
 			if victim.hp>0 and not victim.hidden_from_enemies() and closest.distance_to(victim.global_position)<15:
 				victim.damage(20,fire_dir)
@@ -227,7 +235,7 @@ func execute():
 			var damaged := {}
 			for p in targets:
 				shock.emit(p,5.0)
-				for victim in ([game.player,game.coop.partner] if game.coop.active else [player]):
+				for victim in (game.coop.living(2) if game.coop.active else [player]):
 					if victim.hp>0 and not victim.hidden_from_enemies() and not damaged.has(victim) and p.distance_to(victim.global_position)<=33:
 						victim.damage(30,p.direction_to(victim.global_position))
 						damaged[victim] = true

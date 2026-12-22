@@ -10,7 +10,17 @@ var goal := Vector2.ZERO
 var direction := Vector2.DOWN
 var send_time := 0.0
 var world_time := 0.0
-var respawn := 0.0
+const SHARE_DISTANCE := 480.0
+var remote_region := 0
+var hit_region := 0
+var resolving := false
+var orbs := {}
+var next_orb := 1
+var split_remainder := {}
+var solo_trip := false
+var traveling := {}
+var zones := {}
+var kill_owner := 0
 var remote_down := false
 var local_credit := true
 var remote_ult
@@ -20,16 +30,12 @@ var foes := {}
 var families := {}
 var last_hit := {}
 var injury_lock := 0.0
-var awaiting := false
-var remote_ready := false
-var self_ready := false
 var sequence := 0
 var last_frame := -1
 var last_world := -1
 var revision := 0
 var hit_revision := 0
 var serial := 0
-var health_tick := -1
 var down_tick := -1
 
 func _ready():
@@ -46,6 +52,11 @@ func start():
 	if not other_id:
 		return
 	active = true
+	for id in NetworkManager.players:
+		zones[id] = "jungle"
+	game.drops.begin()
+	for foe in foes.values():
+		foe.scale_health()
 	var local = game.player
 	local.name = str(me)
 	local.set_multiplayer_authority(me)
@@ -89,10 +100,18 @@ func position_pair():
 	if not game.in_arena:
 		game.camera.position = game.focus_point
 
-func nearest(at: Vector2):
+func living(area: int) -> Array:
+	var result := []
+	if game.region()==area and game.player.hp>0 and not game.reviving and not solo_trip:
+		result.append(game.player)
+	if active and remote_region==area and not traveling.has(other_id) and not remote_down and partner.hp>0:
+		result.append(partner)
+	return result
+
+func nearest(at: Vector2,area: int):
 	var best = null
 	var distance := INF
-	for p in [game.player,partner]:
+	for p in living(area):
 		if p!=null and p.hp>0 and not p.hidden_from_enemies():
 			var d := at.distance_squared_to(p.position)
 			if d<distance:
@@ -106,22 +125,10 @@ func register_camp(camp):
 	return index
 
 func _process(delta):
-	if not active or not NetworkManager.running or game.locked or game.ended or game.won:
+	if not active or not NetworkManager.running or game.ended:
 		return
 	var p = game.player
 	injury_lock = maxf(0.0,injury_lock-delta)
-	if p.hp<=0 and partner.hp>0:
-		respawn -= delta
-		if respawn<=0:
-			respawn = 0.0
-			p.position = partner.position
-			p.hp = ceilf(p.max_health*0.5)
-			p.immunity = 2.0
-			p.show()
-			p.wait_release = true
-			announce_life()
-			if game.stats.pending>0:
-				game.show_upgrade()
 	if not (partner.casting and partner.slot==0):
 		partner.position = partner.position.lerp(goal,1.0-exp(-delta*32))
 		if not partner.casting and not partner.swing:
@@ -131,7 +138,7 @@ func _process(delta):
 	if send_time<=0:
 		send_time = maxf(0,send_time+1.0/30)
 		sequence += 1
-		pose.rpc(zone,sequence,p.position,p.facing,p.walking,p.mouse_heading(),p.pivot.rotation,p.hp,p.max_health,
+		pose.rpc(zone,sequence,game.region(),p.position,p.facing,p.walking,p.mouse_heading(),p.pivot.rotation,p.hp,p.max_health,
 			p.shadow_time,p.flame_time,p.charging,p.tension,p.dash_time,p.body.modulate.a)
 	if multiplayer.is_server():
 		world_time -= delta
@@ -140,11 +147,11 @@ func _process(delta):
 			broadcast_world()
 
 func accepts(epoch: int) -> bool:
-	return active and NetworkManager.running and zone==epoch and not game.ended and not game.locked and not game.won
+	return active and NetworkManager.running and zone==epoch and not game.ended
 
 @rpc("any_peer","call_remote","unreliable_ordered",1)
-func pose(epoch: int,tick: int,at: Vector2,facing: Vector2,walking: float,aim: Vector2,rotation: float,hp: float,maximum: int,veil: float,fire: float,charging: bool,tension: float,dash: float,opacity: float):
-	if not accepts(epoch) or multiplayer.get_remote_sender_id()!=other_id or tick<=last_frame:
+func pose(epoch: int,tick: int,area: int,at: Vector2,facing: Vector2,walking: float,aim: Vector2,rotation: float,hp: float,maximum: int,veil: float,fire: float,charging: bool,tension: float,dash: float,opacity: float):
+	if not accepts(epoch) or multiplayer.get_remote_sender_id()!=other_id or tick<=maxi(last_frame,down_tick) or area!=remote_region:
 		return
 	if not at.is_finite() or not facing.is_finite() or not aim.is_finite() or not is_finite(hp) or not is_finite(rotation) or not is_finite(walking):
 		return
@@ -174,62 +181,73 @@ func pose(epoch: int,tick: int,at: Vector2,facing: Vector2,walking: float,aim: V
 			if partner.archer:
 				partner.charging = charging
 				partner.draw_bow(clampf(tension,0,1),charging)
-	if dash>0 and partner.slot==0:
+	if dash>0 and partner.slot==0 and partner.visible:
 		partner.afterimage()
 
 func announce_life():
+	var me := multiplayer.get_unique_id()
+	traveling.erase(me)
+	zones[me] = game.current_zone
+	game.player.current_zone = game.current_zone
 	sequence += 1
-	life.rpc(zone,sequence,game.player.hp,game.player.position)
+	life.rpc(zone,sequence,game.region(),game.player.hp,game.player.position)
+	game.sync_simulation()
 
 @rpc("any_peer","call_remote","reliable")
-func life(epoch: int,tick: int,hp: float,at: Vector2):
+func life(epoch: int,tick: int,area: int,hp: float,at: Vector2):
 	if not active or epoch!=zone or multiplayer.get_remote_sender_id()!=other_id or tick<=down_tick:
 		return
-	if not at.is_finite() or not is_finite(hp):
+	if area not in [0,1,2] or not at.is_finite() or not is_finite(hp):
+		return
+	if area!=remote_region and traveling.get(other_id,-1)!=area and not (area==0 and remote_down):
 		return
 	down_tick = tick
+	traveling.erase(other_id)
+	zones[other_id] = game.ZONES[area]
+	partner.current_zone = zones[other_id]
+	var was_fighting := remote_region==2 and not remote_down
+	if hp<=0 and not remote_down and multiplayer.is_server():
+		game.drops.death(other_id,remote_region,at)
+	if area!=remote_region:
+		cancel_remote()
+	remote_region = area
 	remote_down = hp<=0
 	partner.hp = clampf(hp,0,partner.max_health)
 	partner.position = at
 	goal = at
-	partner.visible = not remote_down
+	game.sync_simulation()
 	if remote_down:
 		cancel_remote()
-	check_party()
+	if was_fighting and remote_down:
+		check_party()
 
-func down():
-	game.player.stop_actions()
-	game.player.hide()
-	game.hud.close_menu()
-	respawn = 8.0
-	announce_life()
-	check_party()
-
+# A retreat ends only the current dragon encounter, never the session.
 func check_party():
-	if multiplayer.is_server() and remote_down and game.player.hp<=0 and not game.ended:
-		wipe.rpc()
+	if not active or not multiplayer.is_server() or not is_instance_valid(game.boss):
+		return
+	if game.boss.health>0 and living(2).is_empty():
+		reset_fight.rpc(zone)
 
 @rpc("authority","call_local","reliable")
-func wipe():
-	if active:
-		game.hud.close_menu()
-		game.finish_game()
+func reset_fight(epoch: int):
+	if active and epoch==zone:
+		game.reset_dragon()
 
 func hurt_partner(amount: int,dir: Vector2):
-	if multiplayer.is_server() and injury_lock<=0 and partner.hp>0:
+	if multiplayer.is_server() and injury_lock<=0 and partner.hp>0 and not traveling.has(other_id):
 		injury_lock = 0.12
-		hurt.rpc_id(other_id,zone,amount,dir)
+		hurt.rpc_id(other_id,zone,remote_region,amount,dir)
 
 @rpc("authority","call_remote","reliable")
-func hurt(epoch: int,amount: int,dir: Vector2):
-	if accepts(epoch):
+func hurt(epoch: int,area: int,amount: int,dir: Vector2):
+	if accepts(epoch) and area==game.region() and not game.locked and not game.won:
 		game.player.damage(amount,dir)
 
 # Reliable animation starts, continuous heading in pose(). Remote replay
 # never runs the input, hit queries or projectile damage of its owner.
 func cue(key: String,at: Vector2,dir: Vector2,value: float=0.0):
-	if active and not game.locked:
-		action.rpc(zone,key,at,dir,value)
+	if active and not game.locked and game.region()==remote_region:
+		action.rpc(zone,game.region(),key,at,dir,value)
 
 func cancel_remote():
 	if is_instance_valid(remote_ult):
@@ -240,11 +258,11 @@ func cancel_remote():
 	partner.end_shadow()
 
 @rpc("any_peer","call_remote","reliable")
-func action(epoch: int,key: String,at: Vector2,dir: Vector2,value: float):
+func action(epoch: int,area: int,key: String,at: Vector2,dir: Vector2,value: float):
 	if not accepts(epoch) or multiplayer.get_remote_sender_id()!=other_id or not at.is_finite() or not dir.is_finite() or not is_finite(value):
 		return
 	var p = partner
-	if remote_down:
+	if remote_down or game.locked or area!=remote_region or area!=game.region():
 		return
 	if key not in ["basic","ultimate"] and not (key in [
 		["dash","ignite"],["staff","orb","blast"],["arrow","nova","turret"],["spin","veil"]
@@ -315,6 +333,8 @@ func action(epoch: int,key: String,at: Vector2,dir: Vector2,value: float):
 func hit(target,amount: float,dir: Vector2,push: float):
 	if not accepts(zone):
 		return
+	if game.locked or game.won or target.get_parent()!=game.actors:
+		return
 	var id: int = -1 if target==game.boss else target.net_id
 	var power: float = game.player.scaled_damage(amount)
 	if multiplayer.is_server():
@@ -324,9 +344,9 @@ func hit(target,amount: float,dir: Vector2,push: float):
 
 func lookup(id: int):
 	if id==-1:
-		return game.boss if game.in_arena else null
+		return game.boss if is_instance_valid(game.boss) else null
 	var foe = foes.get(id)
-	if is_instance_valid(foe) and foe.get_parent()==game.actors:
+	if is_instance_valid(foe):
 		return foe
 	return null
 
@@ -338,6 +358,8 @@ func request_hit(epoch: int,id: int,amount: float,dir: Vector2,push: float,ultim
 	if not is_instance_valid(target) or partner.hp<=0 or target.health<=0:
 		return
 	if not is_finite(amount) or not dir.is_finite() or not is_finite(push) or amount<=0 or amount>320:
+		return
+	if target.get_parent()!=game.actors_for(remote_region) or remote_down or traveling.has(other_id):
 		return
 	var reach: float = [220,520,600,160][partner.role]
 	if partner.position.distance_to(target.position)>reach:
@@ -368,41 +390,97 @@ func resolve_hit(epoch: int,rev: int,id: int,at: Vector2,hp: float,amount: float
 	var target = lookup(id)
 	if not is_instance_valid(target) or target.health<=0:
 		return
+	hit_region = 2 if id==-1 else target.camp.region()
 	local_credit = author==multiplayer.get_unique_id()
 	var previous: bool = game.dealing_ultimate
 	game.dealing_ultimate = ultimate
 	if hp<=0:
 		target.position = at
+	resolving = true
+	kill_owner = 0
+	if hp<=0 and multiplayer.is_server():
+		var pair := living(hit_region)
+		if pair.size()<2 or not close_enough(hit_region,pair[0].position,pair[1].position):
+			kill_owner = author
 	target.apply_hit(amount,hp,dir,push)
+	resolving = false
+	kill_owner = 0
 	if local_credit and game.player.reaper:
 		game.player.drain_hit()
 	game.dealing_ultimate = previous
 	local_credit = true
 
-func share_drop(kind: int,n: int,at: Vector2):
-	if multiplayer.is_server():
-		drop.rpc(zone,kind,n,at,randi())
+func share_drop(kind: int,n: int,at: Vector2,area: int=-1):
+	if not multiplayer.is_server():
+		return
+	if area<0:
+		area = hit_region if resolving else game.region()
+	var owner_id := kill_owner if resolving else 0
+	if kind==0:
+		var first := next_orb
+		next_orb += game.orb_count(n)
+		drop_xp.rpc(n,at,randi(),area,first,owner_id,resolving and hit_region==2 and owner_id==0)
+	elif kind==1:
+		game.drops.relic(n,at,area,owner_id)
+	elif kind==2:
+		game.drops.spawn("heart",0,at,area,owner_id)
 
 @rpc("authority","call_local","reliable")
-func drop(epoch: int,kind: int,n: int,at: Vector2,seed_value: int):
-	if not active or epoch!=zone:
+func drop_xp(n: int,at: Vector2,seed_value: int,area: int,first: int,owner_id: int,party_boss: bool):
+	if active:
+		game.spawn_xp(n,at,seed_value,area,first,owner_id)
+		# Both fought the dragon together. The victory UI lets each leave
+		# separately, so the first exit must not take the entire reward.
+		if party_boss:
+			for uid in range(first,first+game.orb_count(n)):
+				orbs[uid].shared_victory = true
+
+func close_enough(area: int,a: Vector2,b: Vector2) -> bool:
+	if a.distance_squared_to(b)>SHARE_DISTANCE*SHARE_DISTANCE:
+		return false
+	if area==1:
+		var rim: PackedVector2Array = game.crypt.rim
+		for i in rim.size():
+			if Geometry2D.segment_intersects_segment(a,b,rim[i-1],rim[i])!=null:
+				return false
+	return true
+
+# Only the server chooses a collector. Fractions are carried per collector
+# across small orbs so that each group of five XP splits exactly 3 + 2.
+func collect(orb,collector):
+	if not multiplayer.is_server() or not orbs.has(orb.net_id):
 		return
-	match kind:
-		0: game.spawn_xp(n,at,seed_value)
-		1: game.drop_relic(n,at)
-		2:
-			if not game.player.reaper:
-				game.drop_heart(at)
+	var party := living(orb.region)
+	if not party.has(collector) or collector.position.distance_to(orb.position)>9:
+		return
+	var id: int = collector.get_multiplayer_authority()
+	var share := 0
+	if orb.owner_peer!=0 and orb.owner_peer!=id:
+		return
+	if orb.shared_victory or (orb.owner_peer==0 and party.size()==2 and close_enough(orb.region,party[0].position,party[1].position)):
+		var units: int = 2*orb.value+split_remainder.get(id,2)
+		share = floori(float(units)/5)
+		split_remainder[id] = units%5
+	award.rpc(orb.net_id,id,share)
+
+@rpc("authority","call_local","reliable")
+func award(id: int,collector: int,share: int):
+	var orb = orbs.get(id)
+	if not active or not is_instance_valid(orb):
+		return
+	orbs.erase(id)
+	var amount: int = orb.value-share if collector==multiplayer.get_unique_id() else share
+	orb.grant(amount)
 
 func broadcast_world():
 	serial += 1
 	var rows := PackedFloat32Array()
 	for id in foes:
 		var f = foes[id]
-		if is_instance_valid(f) and f.get_parent()==game.actors and f.health>0:
+		if is_instance_valid(f) and f.camp.region()==remote_region and f.health>0:
 			rows.append_array(PackedFloat32Array([id,f.position.x,f.position.y,f.health,f.windup,float(f.body.flip_h),float(f.camp.engaged),float(f.player==game.player)]))
 	var boss_data := []
-	if game.in_arena and is_instance_valid(game.boss):
+	if remote_region==2 and is_instance_valid(game.boss) and game.boss.health>0:
 		boss_data = game.boss.snapshot()
 	state.rpc(zone,serial,revision,rows,boss_data)
 
@@ -422,7 +500,7 @@ func state(epoch: int,tick: int,rev: int,rows: PackedFloat32Array,boss_data: Arr
 		f.body.flip_h = rows[i+5]>0
 		f.camp.engaged = rows[i+6]>0
 		f.player = partner if rows[i+7]>0 else game.player
-	if not boss_data.is_empty() and is_instance_valid(game.boss):
+	if not boss_data.is_empty() and game.in_arena and is_instance_valid(game.boss) and game.boss.health>0:
 		game.boss.mirror(boss_data,rev==hit_revision)
 
 @rpc("authority","call_remote","reliable")
@@ -434,26 +512,29 @@ func repopulate(epoch: int,id: int):
 			camp.populate()
 			camp.queue_redraw()
 
-# Reliable, epoch-tagged changes prevent stale poses or hits crossing a portal.
+# Entering a portal never changes the other peer's room or network epoch.
 func travel(dest: int):
+	if game.locked or game.reviving or solo_trip:
+		return
 	if multiplayer.is_server():
-		authorize(dest,game.player.position)
+		authorize(dest,game.player.position,1)
 	else:
 		request_travel.rpc_id(1,zone,dest,game.player.position)
 
 @rpc("any_peer","call_remote","reliable")
 func request_travel(epoch: int,dest: int,at: Vector2):
-	if active and multiplayer.is_server() and epoch==zone and multiplayer.get_remote_sender_id()==other_id and at.is_finite() and (partner.hp>0 or game.won):
-		if at.distance_to(goal)<96 or game.won:
-			authorize(dest,at)
+	if accepts(epoch) and multiplayer.is_server() and multiplayer.get_remote_sender_id()==other_id and at.is_finite() and not remote_down:
+		if at.distance_to(goal)<96 or remote_region==2:
+			authorize(dest,at,other_id)
 
-func authorize(dest: int,at: Vector2):
-	if game.locked or game.ended:
+func authorize(dest: int,at: Vector2,peer_id: int):
+	if game.ended or traveling.has(peer_id):
 		return
-	if game.in_arena:
-		if not game.won or dest!=0:
+	var origin: int = game.region() if peer_id==1 else remote_region
+	if origin==2:
+		if dest!=0 or (is_instance_valid(game.boss) and game.boss.health>0):
 			return
-	elif game.depths:
+	elif origin==1:
 		if dest!=0 or at.distance_to(game.Crypt.EXIT)>52:
 			return
 	elif dest==1:
@@ -461,46 +542,38 @@ func authorize(dest: int,at: Vector2):
 			return
 	elif dest!=2 or at.distance_to(game.Jungle.GATE)>78:
 		return
-	move_party.rpc(zone+1,dest)
+	if dest==2 and (game.region()==2 or remote_region==2) and (not is_instance_valid(game.boss) or game.boss.health<=0):
+		return
+	begin_trip.rpc(peer_id,dest)
 
 @rpc("authority","call_local","reliable")
-func move_party(epoch: int,dest: int):
-	if not active or epoch!=zone+1:
+func begin_trip(peer_id: int,dest: int):
+	if not active or traveling.has(peer_id):
 		return
-	zone = epoch
-	remote_ready = false
-	self_ready = false
-	awaiting = true
-	last_hit.clear()
-	game.hud.close_menu()
+	# Both sides keep the same network IDs, even for hidden rooms.
+	if dest==1:
+		game.load_crypt()
+	elif dest==2:
+		game.load_arena()
+	traveling[peer_id] = dest
 	cancel_remote()
+	game.sync_simulation()
+	if peer_id!=multiplayer.get_unique_id():
+		return
+	if game.locked or game.player.hp<=0:
+		announce_life()
+		return
+	solo_trip = true
+	game.hud.close_menu()
 	game.transition(dest==2,dest==1 or game.depths)
 
 func room_ready():
-	position_pair()
-	self_ready = true
-	if multiplayer.is_server():
-		if remote_ready:
-			resume_party.rpc(zone)
-	else:
-		ack.rpc_id(1,zone)
-
-@rpc("any_peer","call_remote","reliable")
-func ack(epoch: int):
-	if multiplayer.is_server() and awaiting and epoch==zone and multiplayer.get_remote_sender_id()==other_id:
-		remote_ready = true
-		if self_ready:
-			resume_party.rpc(zone)
-
-@rpc("authority","call_local","reliable")
-func resume_party(epoch: int):
-	if not active or not awaiting or epoch!=zone:
-		return
-	awaiting = false
+	if game.in_arena and (not is_instance_valid(game.boss) or game.boss.health<=0):
+		game.change_room(false)
+	solo_trip = false
 	game.unlock()
-	# Recover life changes racing the fade on the previous map.
 	announce_life()
-	if game.stats.pending>0 and game.player.hp>0:
+	if game.stats.pending>0:
 		game.show_upgrade()
 
 @rpc("authority","call_remote","reliable")

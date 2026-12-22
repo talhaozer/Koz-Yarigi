@@ -551,6 +551,32 @@ func draw_tracker(at: Vector2):
 		words(row+Vector2(84,12),q.status(req,game),8,col,29)
 	words(at+Vector2(0,33+17*reqs.size()),"Teslime hazır" if q.ready(id,game) else q.TITLES[id-1][q.stage[id]],9,GOLD,118)
 
+func bag_marks(area: int,origin: Vector2,ratio: Vector2):
+	for bag in get_tree().get_nodes_in_group("death_bags"):
+		if bag.game!=game or bag.taken or bag.owner_peer!=multiplayer.get_unique_id():
+			continue
+		var at: Vector2
+		if bag.region==area:
+			at = pin(bag.position) if area==0 else origin+bag.position*ratio
+		elif area==0:
+			at = pin(Land.CRYPT if bag.region==1 else Land.GATE)
+		else:
+			continue
+		at = at.round()
+		draw_circle(at,6,INK)
+		draw_texture_rect(game.DeathBagArt.marker(),Rect2(at-Vector2(4.5,4.5),Vector2(9,9)),false)
+
+func boss_map():
+	var origin := Vector2(387,8)
+	var ratio := Vector2(0.14,0.14)
+	var start := origin+Vector2(52,16)*ratio
+	panel(Rect2(384,5,89,49),Color("976159"))
+	draw_rect(Rect2(origin,Vector2(82,43)),Color("25151e"))
+	if is_instance_valid(game.boss):
+		draw_circle(start+game.boss.position*ratio,3,Color("ff5847"))
+	bag_marks(2,start,ratio)
+	draw_circle(start+game.player.position*ratio,2,Color.WHITE)
+
 func crypt_map():
 	var zone = game.crypt
 	var origin := Vector2(365,8)
@@ -567,6 +593,7 @@ func crypt_map():
 	for drop in game.get_tree().get_nodes_in_group("relics"):
 		if drop.is_visible_in_tree() and zone.known(drop.position):
 			draw_circle(origin+drop.position*ratio,2,Relic.color(drop.id).lightened(0.4))
+	bag_marks(1,origin,ratio)
 	draw_circle(origin+game.player.position*ratio,2.2,Color.WHITE)
 	draw_tracker(Vector2(359,97))
 
@@ -604,6 +631,7 @@ func draw_map():
 	draw_rect(Rect2(-3,-3,6,6),Color("ff4336"))
 	draw_rect(Rect2(-1,-1,2,2),INK)
 	draw_set_transform(Vector2.ZERO)
+	bag_marks(0,Vector2.ZERO,Vector2.ZERO)
 	draw_circle(pin(game.player.position),2.2,Color.WHITE)
 
 func _draw():
@@ -620,7 +648,7 @@ func _draw():
 	if game.in_arena and is_instance_valid(game.boss):
 		var bar_pos: Vector2 = game.boss.get_global_transform_with_canvas().origin
 		bar_near = bar_pos.x<206 and bar_pos.y<102
-	var shift := 322 if (screen_pos.y<55 and screen_pos.x<166) or bar_near else 0
+	var shift := 199 if (screen_pos.y<55 and screen_pos.x<166) or bar_near else 0
 	portrait.visible = menu==Menu.CLOSED and not game.ended and not game.won
 	portrait.texture = faces[hero.role]
 	portrait.position = Vector2(shift+9,9)
@@ -661,7 +689,8 @@ func _draw():
 		words(Vector2(6,245),place,11,GOLD)
 		words(Vector2(6,261),"TAB   Envanter",9,WHITE)
 	elif menu==Menu.CLOSED and not game.won and not game.ended:
-		var left := 7 if shift==0 else 355
+		boss_map()
+		var left := 355 if shift!=0 or game.coop.active else 7
 		if absf(screen_pos.x-left-59)>75 or screen_pos.y>200:
 			draw_tracker(Vector2(left,70))
 	var status := ""
@@ -714,10 +743,17 @@ func _draw():
 	if game.coop.active and not game.won and not game.ended and menu==Menu.CLOSED:
 		var other = game.coop.partner
 		var tag := "P2" if multiplayer.is_server() else "P1"
-		words(Vector2(8,77),tag+"   "+str(ceili(other.hp))+" / "+str(other.max_health),10,Color("83e3d4"))
-		if hero.hp<=0:
-			panel(Rect2(116,90,248,37),GOLD)
-			words(Vector2(116,113),"Dirilme   •   %d sn" % ceili(game.coop.respawn),12,GOLD,248)
+		var place: String = ["Orman","Zindan","Ejderha"][game.coop.remote_region]
+		if game.coop.remote_down:
+			place = "Diriliyor"
+		elif game.coop.traveling.has(game.coop.other_id):
+			place = "Geçiş"
+		panel(Rect2(7,66,125,15),Color("456e70"))
+		words(Vector2(11,77),tag+"  "+str(ceili(other.hp))+" / "+str(other.max_health),9,Color("83e3d4"))
+		words(Vector2(78,77),place,9,GOLD,50)
+	if game.reviving:
+		panel(Rect2(136,96,208,29),GOLD)
+		words(Vector2(136,115),"Meydana dönüyorsun",12,GOLD,208)
 	if game.won:
 		draw_rect(Rect2(0,0,480,270),Color("10091ed9"))
 		panel(Rect2(125,65,230,143),GOLD)

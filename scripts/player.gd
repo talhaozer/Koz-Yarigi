@@ -1,4 +1,5 @@
 extends CharacterBody2D
+var current_zone := "jungle"
 
 const Art = preload("res://scripts/art.gd")
 const DAMAGE = [15,30]

@@ -3,6 +3,10 @@ extends Node2D
 const Arrow = preload("res://scripts/arrow.gd")
 const Turret = preload("res://scripts/turret.gd")
 const Ultimate = preload("res://scripts/ultimate.gd")
+const ZONES = ["jungle","dungeon","boss"]
+var current_zone: String:
+	get: return ZONES[region()]
+var drops = preload("res://scripts/loot_manager.gd").new()
 var coop = preload("res://scripts/coop.gd").new()
 var turret
 var ultimate
@@ -62,13 +66,24 @@ var in_arena := false
 var locked := false
 var won := false
 var curtain := ColorRect.new()
+const DeathBag = preload("res://scenes/death_loot_bag.tscn")
+const DeathBagArt = preload("res://scripts/death_loot_bag.gd")
+const BASE = Jungle.HOME+Vector2(0,33)
+const RECOVERY = Jungle.GATE+Vector2(0,64)
+var reviving := false
+var arena_actors: Node2D
+var arena_effects: Node2D
 var home_actors: Node2D
 var home_effects: Node2D
 
 func _ready():
+	home_actors = actors
+	home_effects = effects
 	inventory.restored.connect(quests.refresh_health.bind(player))
 	coop.name = "Coop"
 	add_child(coop)
+	drops.name = "Loot"
+	add_child(drops)
 	sound.name = "SoundManager"
 	add_child(sound)
 	night.color = Night.FOREST
@@ -108,6 +123,7 @@ func _ready():
 		var chest := Chest.new()
 		chest.position = at
 		chest.game = self
+		chest.chest_id = chests.size()
 		chest.book = quests.book_order[chests.size()]
 		actors.add_child(chest)
 		chests.append(chest)
@@ -132,7 +148,7 @@ func _ready():
 		begin(previous)
 	else:
 		hud.set_menu(Hud.Menu.SELECT)
-		print("Köz Yarığı v14 • Karanlık Mahzen • karakter seçimi hazır")
+		print("Köz Yarığı v16 • Karanlık Mahzen • karakter seçimi hazır")
 
 func begin(index: int):
 	if started:
@@ -178,16 +194,16 @@ func near_npc():
 			return npc
 	return null
 
-func drop_relic(id: int,at: Vector2):
+func drop_relic(id: int,at: Vector2,area: int=region()):
 	if id<0:
 		return
 	var item := RelicDrop.new()
 	item.id = id
 	item.game = self
 	item.position = at
-	if in_arena:
+	if area==2:
 		item.process_mode = Node.PROCESS_MODE_PAUSABLE
-	effects.add_child(item)
+	effects_for(area).add_child(item)
 
 func reward_relic(id: int,at: Vector2):
 	if coop.active:
@@ -202,21 +218,30 @@ func scatter(amount: int,at: Vector2):
 	else:
 		spawn_xp(amount,at)
 
-func spawn_xp(amount: int,at: Vector2,seed_value: int=-1):
+func orb_count(amount: int) -> int:
+	return clampi(ceili(amount/18.0),3,9)
+
+func spawn_xp(amount: int,at: Vector2,seed_value: int=-1,area: int=region(),first_id: int=0,owner_id: int=0):
 	var rng := RandomNumberGenerator.new()
 	rng.seed = seed_value
-	var count := clampi(ceili(amount/18.0),3,9)
+	var count := orb_count(amount)
 	var phase := (rng.randf() if coop.active else randf())*TAU
 	for i in count:
 		var orb = Orb.instantiate()
 		orb.game = self
 		orb.delay = i*0.033
-		if in_arena:
+		orb.region = area
+		orb.owner_peer = owner_id
+		orb.visible = owner_id==0 or owner_id==multiplayer.get_unique_id()
+		if coop.active:
+			orb.net_id = first_id+i
+			coop.orbs[orb.net_id] = orb
+		if area==2 or coop.active:
 			orb.process_mode = Node.PROCESS_MODE_PAUSABLE
 		orb.value = floori(float(amount)/count)+int(i<amount%count)
 		orb.position = at
 		orb.impulse = Vector2.from_angle(phase+TAU*i/count)*(rng.randf_range(92,190) if coop.active else randf_range(92,190))
-		effects.add_child(orb)
+		effects_for(area).add_child(orb)
 
 func nearest_chest():
 	if player.hp<=0 or in_arena or locked or ended or not started:
@@ -270,6 +295,7 @@ func consume(i: int):
 		2: stats.haste = 10
 		3: gain_xp(65,player.position)
 	stats.bag[i] -= 1
+	drops.record("use",i)
 	sound.play("drink")
 	hud.queue_redraw()
 
@@ -354,11 +380,11 @@ func shoot(at: Vector2,direction: Vector2):
 func spell_impact(at: Vector2):
 	burst(at,Color("6bffef"),16)
 
-func drop_heart(at: Vector2):
+func drop_heart(at: Vector2,area: int=region()):
 	var heart = Heart.instantiate()
 	heart.position = effects.to_local(at)
 	heart.collected.connect(on_healed)
-	effects.add_child(heart)
+	effects_for(area).add_child(heart)
 
 func on_healed(at: Vector2,amount: float):
 	burst(at,Color("58ffa3"),15)
@@ -370,7 +396,7 @@ func on_hit(at: Vector2,amount: float,dead: bool,tint: Color):
 	var gain := amount*0.02 if dealing_ultimate else 10.0
 	if coop.local_credit:
 		player.energy = minf(100.0,player.energy+gain)
-	sound.play("death" if dead else "hit")
+	var here: bool = not coop.active or coop.hit_region==region()
 	if dead:
 		kills += 1
 		if coop.active:
@@ -379,6 +405,9 @@ func on_hit(at: Vector2,amount: float,dead: bool,tint: Color):
 				coop.share_drop(2,0,at)
 		elif not player.reaper and randf()<DROP_CHANCE:
 			drop_heart(at)
+	if not here:
+		return
+	sound.play("death" if dead else "hit")
 	shake = maxf(shake,3.6 if dead else (1.15 if amount==8 else 2.2))
 	burst(at,tint,18 if dead else 9)
 	popup(at,String.num(amount,2),Color("8feaff") if amount==8 else Color("73fff2") if amount==45 else (Color("ffcf68") if amount==30 else Color.WHITE))
@@ -423,19 +452,89 @@ func popup(at: Vector2,value: String,tint: Color):
 	return label
 
 func game_over():
-	if coop.active:
-		coop.down()
-	else:
-		finish_game()
-
-func finish_game():
+	if reviving:
+		return
+	reviving = true
+	locked = true
+	hud.close_menu()
+	player.stop_actions()
+	player.hide()
+	var echo := Sprite2D.new()
+	echo.texture = player.body.texture
+	echo.flip_h = player.body.flip_h
+	echo.position = player.position+player.body.position
+	echo.scale = player.body.scale
+	echo.modulate = Color(1,0.55,0.45)
+	effects.add_child(echo)
+	var fall := echo.create_tween().set_parallel()
+	fall.tween_property(echo,"rotation",PI*0.48,0.35).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	fall.tween_property(echo,"position:y",echo.position.y+6,0.38)
+	fall.tween_property(echo,"modulate:a",0.0,0.58)
+	fall.chain().tween_callback(echo.queue_free)
 	sound.stop_loops()
-	ended = true
+	sound.play("death")
+	burst(player.position,Color("ffba64"),30)
+	if multiplayer.is_server():
+		drops.death(multiplayer.get_unique_id(),region(),player.position)
+	if coop.active:
+		coop.announce_life()
+		if in_arena:
+			coop.check_party()
+	elif in_arena:
+		reset_dragon()
+	curtain.mouse_filter = Control.MOUSE_FILTER_STOP
+	var fade := create_tween()
+	fade.tween_interval(0.53)
+	fade.tween_property(curtain,"modulate:a",1.0,0.67).set_trans(Tween.TRANS_SINE)
+	fade.tween_callback(return_to_base)
+	fade.tween_interval(0.03)
+	fade.tween_property(curtain,"modulate:a",0.0,0.27).set_trans(Tween.TRANS_SINE)
+	fade.tween_callback(revive)
+
+func return_to_base():
+	if depths:
+		switch_crypt()
+	elif in_arena:
+		change_room(false)
+	else:
+		clear_attacks()
+	player.position = BASE
+	focus_point = BASE
+	camera.position = BASE
 	camera.offset = Vector2.ZERO
-	actors.process_mode = Node.PROCESS_MODE_DISABLED
-	effects.process_mode = Node.PROCESS_MODE_DISABLED
-	hud.retry.show()
-	hud.queue_redraw()
+	shake = 0
+	player.show()
+	player.body.modulate.a = 1.0
+	player.refresh_pose()
+	if coop.active:
+		coop.announce_life()
+
+func revive():
+	player.hp = player.max_health
+	player.immunity = 2.0
+	player.velocity = Vector2.ZERO
+	reviving = false
+	unlock()
+	if coop.active:
+		coop.announce_life()
+	if stats.pending>0:
+		show_upgrade()
+
+func move_bags_to_gate():
+	for bag in get_tree().get_nodes_in_group("death_bags"):
+		if bag.game==self and bag.region==2 and not bag.taken:
+			bag.reparent(home_effects)
+			bag.region = 0
+			bag.position = RECOVERY
+	drops.move_arena_items()
+
+func reset_dragon():
+	move_bags_to_gate()
+	if is_instance_valid(boss):
+		boss.set_physics_process(false)
+		boss.collision_layer = 0
+		boss.queue_free()
+	boss = null
 
 func _unhandled_input(event):
 	if event.is_action_pressed("interact"):
@@ -460,7 +559,14 @@ func reset_world():
 	get_tree().reload_current_scene.call_deferred()
 
 func can_enter() -> bool:
-	return player.hp>0 and started and stats.pending==0 and not (locked or ended or in_arena or player.casting or get_tree().paused) and ((not depths and gate.overlaps_body(player)) or portal().overlaps_body(player))
+	if player.hp<=0 or not started or stats.pending>0 or locked or ended or in_arena or player.casting or get_tree().paused:
+		return false
+	var passage := portal().overlaps_body(player)
+	if not passage and (depths or not gate.overlaps_body(player)):
+		return false
+	if coop.active and not passage and coop.remote_region==2 and (not is_instance_valid(boss) or boss.health<=0):
+		return false
+	return true
 
 func enter_arena():
 	if can_enter():
@@ -493,6 +599,8 @@ func transition(to_boss: bool,passage: bool=false):
 	player.stop_actions()
 	actors.process_mode = Node.PROCESS_MODE_DISABLED
 	effects.process_mode = Node.PROCESS_MODE_DISABLED
+	if coop.active:
+		sync_simulation()
 	var tw := create_tween()
 	tw.tween_property(curtain,"modulate:a",1.0,0.36).set_trans(Tween.TRANS_SINE)
 	if passage:
@@ -509,115 +617,127 @@ func atmosphere():
 	sight.texture_scale = (116.0 if depths else 182.0)/96
 	sight.energy = 1.25 if depths else 1.03
 
-func switch_crypt():
+func region() -> int:
+	return 2 if in_arena else (1 if depths else 0)
+
+func actors_for(area: int) -> Node2D:
+	return [home_actors,crypt_actors,arena_actors][area]
+
+func effects_for(area: int) -> Node2D:
+	return [home_effects,crypt_effects,arena_effects][area]
+
+func frozen(area: int) -> bool:
+	if not coop.active:
+		return locked or area!=region()
+	return area!=region() and area!=coop.remote_region
+
+func clear_attacks():
 	for obj in effects.get_children():
 		if obj.get_script() in [Arrow,Turret,Ultimate,preload("res://scripts/magic_projectile.gd")]:
 			obj.queue_free()
-	actors.hide()
-	effects.hide()
-	depths = not depths
-	if depths:
-		home_actors = actors
-		home_effects = effects
-		for node in [jungle,gate]:
-			node.hide()
-			node.process_mode = Node.PROCESS_MODE_DISABLED
-		if not crypt:
-			crypt = Crypt.new()
-			crypt.z_index = -3
-			add_child(crypt)
-			crypt_actors = Node2D.new()
-			crypt_actors.y_sort_enabled = true
-			crypt_effects = Node2D.new()
-			for node in [crypt_effects,crypt_actors]:
-				node.process_mode = Node.PROCESS_MODE_DISABLED
-				add_child(node)
-			actors = crypt_actors
-			for i in range(1,Crypt.CENTERS.size()):
-				var group := Camp.new()
-				group.game = self
-				group.dark = true
-				group.kind = [0,3,0,2,1,2,3,0,1][i]
-				group.position = Crypt.CENTERS[i]
-				crypt.add_child(group)
-			for p in Crypt.CHESTS:
-				var chest := Chest.new()
-				chest.game = self
-				chest.position = p
-				chest.hidden_cache = true
-				actors.add_child(chest)
-				crypt_chests.append(chest)
-		actors = crypt_actors
-		effects = crypt_effects
-		crypt.show()
-		crypt.process_mode = Node.PROCESS_MODE_INHERIT
-	else:
-		crypt.vision.leave()
-		crypt.hide()
-		crypt.process_mode = Node.PROCESS_MODE_DISABLED
-		actors = home_actors
-		effects = home_effects
-		for node in [jungle,gate]:
-			node.show()
-			node.process_mode = Node.PROCESS_MODE_INHERIT
-	actors.show()
-	effects.show()
-	player.reparent(actors)
-	if coop.active:
-		coop.partner.reparent(actors)
-	player.position = Crypt.SPAWN if depths else Jungle.CRYPT+Vector2(0,59)
-	player.refresh_pose()
-	focus_point = player.position
-	camera.position = focus_point
-	camera.offset = Vector2.ZERO
-	shake = 0
-	atmosphere()
-	if depths:
-		crypt.vision.enter(player,sight,actors,effects)
-	hud.queue_redraw()
 
-func change_room(to_boss: bool):
-	camera.offset = Vector2.ZERO
-	shake = 0
-	in_arena = to_boss
-	atmosphere()
-	won = false
-	if to_boss:
-		home_actors = actors
-		home_effects = effects
-		for obj in effects.get_children():
-			if obj.get_script() in [Arrow,Turret,Ultimate,preload("res://scripts/magic_projectile.gd")]:
-				obj.queue_free()
-		for node in [home_actors,home_effects,jungle,gate]:
-			node.hide()
-			node.process_mode = Node.PROCESS_MODE_DISABLED
+# Hidden maps use a separate wall layer while the host simulates a teammate.
+# Local projectiles and movement only query the visible map's collision layers.
+func configure_foe(foe):
+	if not coop.active:
+		return
+	var area: int = foe.camp.region()
+	var here := area==region()
+	var background: bool = (not here or coop.solo_trip or reviving) and multiplayer.is_server() and coop.remote_region==area
+	foe.process_mode = Node.PROCESS_MODE_PAUSABLE if background else Node.PROCESS_MODE_INHERIT
+	foe.collision_layer = 4 if here and foe.health>0 else 0
+	foe.collision_mask = 1 if here else 16
+
+func sync_simulation():
+	if not coop.active:
+		return
+	coop.partner.visible = coop.remote_region==region() and not coop.remote_down and coop.traveling.is_empty()
+	for i in 3:
+		var floor_node = [jungle,crypt,dungeon][i]
+		if not is_instance_valid(floor_node):
+			continue
+		var here := i==region()
+		var background: bool = (not here or coop.solo_trip or reviving) and multiplayer.is_server() and coop.remote_region==i
+		for wall in floor_node.get_children():
+			if wall is StaticBody2D:
+				wall.process_mode = Node.PROCESS_MODE_PAUSABLE if background else Node.PROCESS_MODE_INHERIT
+				wall.collision_layer = 1 if here else 16
+				wall.collision_mask = (6 if i==2 else 1) if here else 0
+			elif wall is Camp:
+				wall.process_mode = Node.PROCESS_MODE_PAUSABLE if background else Node.PROCESS_MODE_INHERIT
+		if i==2 and is_instance_valid(boss):
+			boss.process_mode = Node.PROCESS_MODE_PAUSABLE if background else Node.PROCESS_MODE_INHERIT
+			boss.collision_layer = 4 if here and boss.health>0 else 0
+	for foe in coop.foes.values():
+		configure_foe(foe)
+
+func make_room_root(sorted_actors: bool) -> Node2D:
+	var node := Node2D.new()
+	node.y_sort_enabled = sorted_actors
+	node.process_mode = Node.PROCESS_MODE_DISABLED
+	node.hide()
+	add_child(node)
+	return node
+
+func load_crypt():
+	if crypt:
+		return
+	crypt = Crypt.new()
+	crypt.z_index = -3
+	crypt.hide()
+	crypt.process_mode = Node.PROCESS_MODE_DISABLED
+	add_child(crypt)
+	crypt_effects = make_room_root(false)
+	crypt_actors = make_room_root(true)
+	for i in range(1,Crypt.CENTERS.size()):
+		var group := Camp.new()
+		group.game = self
+		group.dark = true
+		group.kind = [0,3,0,2,1,2,3,0,1][i]
+		group.position = Crypt.CENTERS[i]
+		crypt.add_child(group)
+	for p in Crypt.CHESTS:
+		var chest := Chest.new()
+		chest.game = self
+		chest.position = p
+		chest.chest_id = 100+crypt_chests.size()
+		chest.hidden_cache = true
+		crypt_actors.add_child(chest)
+		crypt_chests.append(chest)
+
+func load_arena():
+	if not dungeon:
 		dungeon = Arena.new()
 		dungeon.z_index = -3
+		dungeon.hide()
+		dungeon.process_mode = Node.PROCESS_MODE_DISABLED
 		add_child(dungeon)
-		camera.position = Vector2(240,135)
-		camera.zoom = Vector2(0.75,0.75)
-		actors = Node2D.new()
-		effects = Node2D.new()
-		actors.y_sort_enabled = true
-		for node in [effects,actors]:
-			node.process_mode = Node.PROCESS_MODE_DISABLED
-			add_child(node)
-		player.reparent(actors)
-		if coop.active:
-			coop.partner.reparent(actors)
-		player.position = Vector2(240,218)
-		boss = Dragon.instantiate()
-		boss.position = Vector2(240,77)
-		boss.player = player
-		boss.struck.connect(dragon_hit)
-		boss.defeated.connect(dragon_down)
-		boss.shock.connect(dragon_shock)
-		actors.add_child(boss)
-	else:
-		player.reparent(home_actors)
-		if coop.active:
-			coop.partner.reparent(home_actors)
-		# Uncollected dragon XP follows the exit, without granting XP in the victory menu.
+		arena_effects = make_room_root(false)
+		arena_actors = make_room_root(true)
+	if is_instance_valid(boss):
+		if boss.health>0:
+			return
+		boss.queue_free()
+	boss = Dragon.instantiate()
+	boss.position = Vector2(240,77)
+	boss.player = player
+	boss.struck.connect(dragon_hit)
+	boss.defeated.connect(dragon_down)
+	boss.shock.connect(dragon_shock)
+	arena_actors.add_child(boss)
+
+func switch_crypt():
+	if not depths:
+		load_crypt()
+	select_room(0 if depths else 1,Jungle.CRYPT+Vector2(0,59) if depths else Crypt.SPAWN)
+
+func change_room(to_boss: bool):
+	if to_boss and coop.solo_trip and (not is_instance_valid(boss) or boss.health<=0):
+		return
+	if to_boss:
+		load_arena()
+	elif won:
+		# Solo dragon rewards follow the exit. Co-op rewards already belong to the gate.
 		for item in effects.get_children():
 			if item is RelicDrop:
 				item.reparent(home_effects)
@@ -626,25 +746,49 @@ func change_room(to_boss: bool):
 				item.process_mode = Node.PROCESS_MODE_INHERIT
 			elif item.has_method("collect_orb"):
 				item.reparent(home_effects)
+				item.region = 0
 				item.position = Jungle.GATE+Vector2(0,32)
 				item.process_mode = Node.PROCESS_MODE_INHERIT
 				item.age = 0
 				item.impulse = Vector2.from_angle(item.phase)*125
-		actors.queue_free()
-		effects.queue_free()
-		dungeon.queue_free()
-		actors = home_actors
-		effects = home_effects
-		for node in [actors,effects,jungle,gate]:
-			node.show()
-		jungle.process_mode = Node.PROCESS_MODE_INHERIT
-		gate.process_mode = Node.PROCESS_MODE_INHERIT
-		camera.zoom = Vector2.ONE
-		player.position = Jungle.GATE+Vector2(0,57)
-		focus_point = player.position
-		camera.position = focus_point
+	select_room(2 if to_boss else 0,Vector2(240,218) if to_boss else Jungle.GATE+Vector2(0,57))
+
+func select_room(area: int,spawn: Vector2):
+	if depths:
+		crypt.vision.leave()
+	clear_attacks()
+	won = false
+	depths = area==1
+	in_arena = area==2
+	player.current_zone = current_zone
+	for i in 3:
+		var floor_node = [jungle,crypt,dungeon][i]
+		if not is_instance_valid(floor_node):
+			continue
+		floor_node.visible = i==area
+		floor_node.process_mode = Node.PROCESS_MODE_INHERIT if i==area else Node.PROCESS_MODE_DISABLED
+		for root in [actors_for(i),effects_for(i)]:
+			root.visible = i==area
+			root.process_mode = Node.PROCESS_MODE_DISABLED
+	gate.visible = area==0
+	gate.process_mode = Node.PROCESS_MODE_INHERIT if area==0 else Node.PROCESS_MODE_DISABLED
+	actors = actors_for(area)
+	effects = effects_for(area)
+	player.reparent(actors)
+	if coop.active:
+		coop.partner.reparent(actors)
+		sync_simulation()
+	player.position = spawn
 	player.process_mode = Node.PROCESS_MODE_INHERIT
 	player.refresh_pose()
+	focus_point = spawn
+	camera.position = Vector2(240,135) if in_arena else spawn
+	camera.zoom = Vector2.ONE*0.75 if in_arena else Vector2.ONE
+	camera.offset = Vector2.ZERO
+	shake = 0
+	atmosphere()
+	if depths:
+		crypt.vision.enter(player,sight,actors,effects)
 	hud.queue_redraw()
 
 func unlock():
@@ -658,6 +802,8 @@ func unlock():
 func dragon_shock(at: Vector2,force: float):
 	if coop.active and multiplayer.is_server():
 		coop.boss_fx.rpc(coop.zone,at,force)
+	if not in_arena:
+		return
 	shake = maxf(shake,force)
 	burst(at,Color("ff7632"),24)
 
@@ -665,17 +811,25 @@ func dragon_hit(at: Vector2,amount: float):
 	on_hit(at,amount,false,Color("ff9046"))
 
 func dragon_down(at: Vector2):
+	quests.dragons += 1
+	kills += 1
+	move_bags_to_gate()
 	if coop.active:
+		if multiplayer.is_server():
+			var gem: int = quests.roll_gem()
+			if gem>=0:
+				coop.share_drop(1,gem,Jungle.GATE+Vector2(22,41),0)
+			coop.share_drop(0,200,Jungle.GATE+Vector2(0,32),0)
+		if not in_arena or reviving or coop.solo_trip:
+			return
 		hud.close_menu()
 		coop.cancel_remote()
-	quests.dragons += 1
-	if not coop.active or multiplayer.is_server():
+	else:
 		reward_relic(quests.roll_gem(),at)
-	scatter(200,at)
+		scatter(200,at)
 	sound.stop_loops()
 	sound.play("death")
 	locked = true
-	kills += 1
 	player.process_mode = Node.PROCESS_MODE_DISABLED
 	effects.process_mode = Node.PROCESS_MODE_DISABLED
 	shake = 8

@@ -155,6 +155,7 @@ func rebuild():
 		var index := grid.get_child_count()
 		var b := make_button(grid,Rect2(0,0,33,33),activate.bind(index))
 		b.draw.connect(draw_slot.bind(b,index))
+		b.gui_input.connect(slot_input.bind(index,b))
 	for b in grid.get_children():
 		b.visible = b.get_index()<rows*COLUMN_COUNT
 		b.queue_redraw()
@@ -164,6 +165,18 @@ func rebuild():
 func say(text: String):
 	notice = text
 	notice_time = 2.8
+
+func slot_input(event: InputEvent,index: int,button: Button):
+	if not visible or index>=items.size() or not event is InputEventMouseButton:
+		return
+	if event.pressed and event.button_index==MOUSE_BUTTON_RIGHT:
+		button.accept_event()
+		var item: Dictionary = items[index]
+		if game.drops.discard(item.kind,item.id):
+			say(item.title+" yere bırakıldı.")
+			rebuild()
+		else:
+			say("Bu eşyayı şu an bırakamazsın.")
 
 func activate(index: int):
 	if not visible or index<0 or index>=items.size():
@@ -398,7 +411,7 @@ func draw_info(item: Dictionary):
 		text_at(346,177,"İNCELEME",11,GOLD)
 		text_at(329,194,"Ayrıntılar için bir eşyanın",9,IVORY)
 		text_at(329,206,"üzerine gel.",9,IVORY)
-		text_at(329,228,"Tıkla • Kullan veya kuşan",9,MUTED)
+		text_at(329,228,"Sağ tık • Yere at",9,MUTED)
 		return
 	var c: Color = TINT[item.rarity]
 	frame(Rect2(326,168,35,35),c,INK.lerp(c,0.14))
@@ -407,7 +420,10 @@ func draw_info(item: Dictionary):
 	text_at(365,190,item.type+("  ×"+str(item.count) if item.get("count",0)>1 else ""),9,MUTED,98,HORIZONTAL_ALIGNMENT_LEFT)
 	text_at(365,202,RARITY[item.rarity] if item.has("kind") else "Boş",9,c)
 	text_at(327,215,item.effect,10,JADE,133,HORIZONTAL_ALIGNMENT_LEFT)
-	text_at(327,230,item.hint,9,GOLD)
+	var hint: String = item.hint
+	if item.has("kind") and not item.taken:
+		hint = ("Kullan  •  " if item.kind=="bag" else ("Kuşan  •  " if item.kind=="owned" else ""))+"Sağ tık   Yere at"
+	text_at(327,230,hint,9,GOLD)
 
 func draw_footer():
 	var q = game.quests

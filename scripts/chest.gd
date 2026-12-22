@@ -2,6 +2,7 @@ extends Node2D
 const Art = preload("res://scripts/art.gd")
 const LID = ["..##########..",".#oyyyyyyyyo#.","#yoBByyyyBBoy#","#yBbbbyybbbBy#","##############"]
 const BOX = ["#yyyywwwwyyyy#","#obBB#yy#BBbo#","#ybBB####BByy#","#obbbbbbbbbbo#","#yooBBBBBBooy#","##############"]
+var chest_id := -1
 var game
 var book: int
 var hidden_cache := false
@@ -25,8 +26,9 @@ func _ready():
 func open():
 	if opened:
 		return
-	opened = true
-	game.sound.play("chest")
+	if game.coop.active:
+		game.drops.open_chest(chest_id)
+		return
 	if hidden_cache:
 		var missing: int = game.quests.missing_book()
 		game.drop_relic(missing if missing>=0 else game.quests.rng.randi_range(8,11),position+Vector2(17,6))
@@ -37,13 +39,24 @@ func open():
 		game.popup(position-Vector2(24,35),"+1 XP Kristali",Color("89ffce"))
 	var id: int = game.next_loot()
 	game.stats.bag[id] += 1
+	reveal(id,true)
+
+func reveal(id: int,mine: bool):
+	opened = true
+	if not is_visible_in_tree():
+		lid.position.y = -12
+		lid.scale.y = 0.6
+		glow.hide()
+		return
+	game.sound.play("chest")
 	game.burst(position,Color("ffe494"),24)
 	var icon := Sprite2D.new()
 	icon.texture = game.stats.icon(id)
 	icon.z_index = 4
 	icon.scale = Vector2.ONE*1.6
 	add_child(icon)
-	game.popup(position-Vector2(24,16),game.stats.ITEMS[id],Color("ffde86"))
+	if mine:
+		game.popup(position-Vector2(24,16),game.stats.ITEMS[id],Color("ffde86"))
 	var tw := create_tween()
 	tw.tween_property(lid,"position:y",-12.0,0.21).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 	tw.parallel().tween_property(lid,"scale:y",0.6,0.21)

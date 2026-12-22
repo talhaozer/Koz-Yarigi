@@ -5,7 +5,7 @@ signal party_ready
 signal session_ended
 const PORT := 7777
 const HOST := 1
-const PROTOCOL := 13
+const PROTOCOL := 16
 var players := {}
 var peer: ENetMultiplayerPeer
 var selected := 0

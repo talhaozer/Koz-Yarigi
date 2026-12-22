@@ -15,6 +15,7 @@ var door := Arch.new()
 var rim := PackedVector2Array()
 var rooms: Array[Rect2] = []
 var passages: Array[Rect2] = []
+var routes := AStarGrid2D.new()
 var floor_map := Image.create(80,66,false,Image.FORMAT_RGBA8)
 var revealed := Image.create(80,66,false,Image.FORMAT_RGBA8)
 var fog: ImageTexture
@@ -46,6 +47,7 @@ func _ready():
 		passages.append(passage)
 		connect_floor(passage)
 		connect_floor(rooms[pair[1]])
+	build_routes()
 	var wall := StaticBody2D.new()
 	var fence := CollisionPolygon2D.new()
 	fence.build_mode = CollisionPolygon2D.BUILD_SEGMENTS
@@ -283,3 +285,39 @@ func _draw():
 		draw_rect(Rect2(p-Vector2(6,6),Vector2(12,3)),Color("d99b4c"))
 		draw_rect(Rect2(p-Vector2(4,16+2*sin(clock*14+p.x)),Vector2(8,10)),Color("ff7424"))
 		draw_rect(Rect2(p-Vector2(2,12),Vector2(4,6)),Color("fff3aa"))
+
+# Keep one tile of clearance around the walls for the largest guardian.
+func build_routes():
+	routes.region = Rect2i(Vector2i.ZERO,SIZE)
+	routes.cell_size = Vector2.ONE*TILE
+	routes.offset = Vector2.ONE*TILE*0.5
+	routes.diagonal_mode = AStarGrid2D.DIAGONAL_MODE_ONLY_IF_NO_OBSTACLES
+	routes.update()
+	for y in SIZE.y:
+		for x in SIZE.x:
+			var cell := Vector2i(x,y)
+			for offset in [Vector2i.ZERO,Vector2i(-1,-1),Vector2i(1,1),Vector2i(-1,1),Vector2i(1,-1)]:
+				if not contains(cell+offset):
+					routes.set_point_solid(cell,true)
+					break
+
+func route_cell(at: Vector2) -> Vector2i:
+	var cell := Vector2i(at/TILE)
+	var best := cell
+	var distance := INF
+	for y in range(-2,3):
+		for x in range(-2,3):
+			var test := cell+Vector2i(x,y)
+			if routes.is_in_boundsv(test) and not routes.is_point_solid(test):
+				var gap := at.distance_squared_to(routes.get_point_position(test))
+				if gap<distance:
+					distance = gap
+					best = test
+	return best
+
+func route(start: Vector2,finish: Vector2) -> PackedVector2Array:
+	var a := route_cell(start)
+	var b := route_cell(finish)
+	if not routes.is_in_boundsv(a) or not routes.is_in_boundsv(b):
+		return PackedVector2Array()
+	return routes.get_point_path(a,b)

@@ -24,6 +24,9 @@ func _ready():
 	body_entered.connect(entered)
 	populate()
 
+func region() -> int:
+	return 1 if dark else 0
+
 func populate():
 	generation += 1
 	engaged = false
@@ -41,10 +44,11 @@ func populate():
 		foe.position = foe.home
 		foe.hit.connect(game.on_hit)
 		fighters.append(foe)
-		game.actors.add_child(foe)
+		game.actors_for(region()).add_child(foe)
+		game.configure_foe(foe)
 
 func entered(body):
-	if multiplayer.is_server() and body==game.player and not body.hidden_from_enemies() and cooldown<=0:
+	if not dark and not game.coop.active and body==game.player and not body.hidden_from_enemies() and cooldown<=0:
 		engaged = true
 
 func alert():
@@ -59,7 +63,8 @@ func lost(foe):
 			if game.quests.rng.randf()<0.18:
 				game.reward_relic(game.quests.rng.randi_range(8,11),foe.position)
 			if game.quests.rng.randf()<0.3:
-				game.reward_relic(game.quests.missing_book(),foe.position+Vector2(8,0))
+				var q = game.drops.guest_quests if game.coop.active and game.coop.kill_owner==game.coop.other_id else game.quests
+				game.reward_relic(q.missing_book(),foe.position+Vector2(8,0))
 		else:
 			game.reward_relic(game.quests.roll_gem(),foe.position)
 	if fighters.is_empty():
@@ -75,7 +80,7 @@ func lost(foe):
 func _physics_process(delta):
 	if fighters.is_empty() and dark:
 		return
-	if game.ended or game.locked or (kind==4 and game.quests.slain):
+	if game.ended or game.frozen(region()) or (kind==4 and game.quests.slain):
 		return
 	if not multiplayer.is_server():
 		if cooldown>0:
@@ -91,8 +96,11 @@ func _physics_process(delta):
 		queue_redraw()
 		return
 	strike_grace = maxf(0,strike_grace-delta)
+	if dark:
+		engaged = fighters.any(func(f): return f.memory>0)
+		return
 	if game.coop.active:
-		var focus = game.coop.nearest(global_position)
+		var focus = game.coop.nearest(global_position,region())
 		if focus!=null:
 			var gap := global_position.distance_to(focus.position)
 			if gap<=128:

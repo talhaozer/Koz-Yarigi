@@ -32,18 +32,52 @@ func entries() -> Array:
 				result.append({"kind":kind,"id":id,"count":count})
 	return result
 
-# Quest books and worn gear stay with the hero. Neither helper runs on death yet.
+func valid(kind: String,id: int) -> bool:
+	return kind in ["bag","gems","books","owned"] and id>=0 and id<inventory_data[kind].size()
+
+func can_give(kind: String,id: int) -> bool:
+	return valid(kind,id) and int(inventory_data[kind][id])>0 and (kind!="owned" or not inventory_data.worn.has(id))
+
+func can_receive(kind: String,id: int) -> bool:
+	return valid(kind,id) and (kind not in ["books","owned"] or not inventory_data[kind][id])
+
+func change(kind: String,id: int,delta: int):
+	var group: Array = inventory_data[kind]
+	if kind in ["books","owned"]:
+		group[id] = delta>0
+	else:
+		group[id] = maxi(0,int(group[id])+delta)
+
+# Equipment is never considered, including spare, unequipped armor.
 func get_droppable_loot() -> Array:
-	return entries().filter(func(item): return item.kind!="books")
+	var result := []
+	for key in ["bag","gems"]:
+		var group: Array = inventory_data[key]
+		for id in group.size():
+			var amount := int(group[id]) >> 1
+			if amount>0:
+				result.append({"kind":key,"id":id,"count":amount})
+	var books := []
+	for id in inventory_data.books.size():
+		if inventory_data.books[id]:
+			books.append(id)
+	books.shuffle()
+	for i in range(books.size() >> 1):
+		result.append({"kind":"books","id":books[i],"count":1})
+	return result
+
+func apply_loot(items: Array,sign_value: int):
+	for item in items:
+		change(item.kind,item.id,sign_value*item.count)
 
 func clear_droppable_loot() -> Array:
 	var loot := get_droppable_loot()
-	for item in loot:
-		if item.kind=="owned":
-			inventory_data.owned[item.id] = false
-		else:
-			inventory_data[item.kind][item.id] = 0
+	apply_loot(loot,-1)
 	return loot
+
+func recover_loot(loot: Array):
+	apply_loot(loot,1)
+	loot.clear()
 
 func snapshot() -> Dictionary:
 	return inventory_data.duplicate(true)

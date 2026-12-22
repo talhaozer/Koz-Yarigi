@@ -5,13 +5,18 @@ const Land = preload("res://scripts/jungle.gd")
 signal hit(at: Vector2,amount: float,dead: bool,tint: Color)
 var net_id := 0
 var goal := Vector2.ZERO
+var memory := 0.0
+var last_seen := Vector2.ZERO
+var waypoints := PackedVector2Array()
+var route_time := 0.0
 var player
 var camp
 var home: Vector2
 var small := false
 var kind: int
 var health: float
-var max_health: int
+var base_health: int
+var max_health: float
 var reward: int
 var speed: float
 var damage: int
@@ -44,7 +49,8 @@ func _ready():
 	var shape := CircleShape2D.new()
 	shape.radius = radius
 	$CollisionShape2D.shape = shape
-	health = max_health
+	base_health = int(max_health)
+	scale_health()
 	body.texture = Beasts.sprite(kind)
 	if camp.dark:
 		var rows: Array = [Beasts.BIRD,Beasts.STONE,Beasts.THORN,Beasts.WOLF][kind].duplicate()
@@ -66,8 +72,12 @@ func _ready():
 	mat.shader = shader
 	body.material = mat
 
+func scale_health():
+	max_health = snappedf(base_health*(1.6 if camp.game.coop.active else 1.0),0.001)
+	health = max_health
+
 func _physics_process(delta):
-	if health<=0 or camp.game.locked or (not camp.game.coop.active and player.hp<=0):
+	if health<=0 or camp.game.frozen(camp.region()) or (not camp.game.coop.active and player.hp<=0):
 		return
 	age += delta
 	flash = maxf(0,flash-delta)
@@ -78,7 +88,10 @@ func _physics_process(delta):
 		position = position.lerp(goal,1-exp(-22*delta))
 		animate_body()
 		return
-	var focus = camp.game.coop.nearest(position) if camp.game.coop.active else player
+	if camp.dark:
+		guard(delta)
+		return
+	var focus = camp.game.coop.nearest(position,camp.region()) if camp.game.coop.active else player
 	if focus!=null:
 		player = focus
 	var hidden: bool = focus==null or player.hidden_from_enemies()
@@ -105,7 +118,7 @@ func _physics_process(delta):
 				velocity *= 0.1
 				windup = maxf(0,windup-delta)
 				if windup<=0:
-					if kind==4:
+					if kind==4 and camp.game.region()==camp.region():
 						camp.game.burst(position,tint,22)
 						camp.game.shake = 3
 					if dist<=reach+5:
@@ -163,3 +176,86 @@ func _draw():
 		var w := radius+5
 		draw_rect(Rect2(-w,y,w*2,4),Color("100e20"))
 		draw_rect(Rect2(-w+1,y+1,(2*w-2)*health/max_health,2),tint)
+
+# The hidden dungeon uses the host's separate world-wall bit. Queries
+# ignore the other map's physics, characters, hit boxes and trigger areas.
+func clear_ray(a: Vector2,b: Vector2) -> bool:
+	if a.is_equal_approx(b):
+		return true
+	var ray := PhysicsRayQueryParameters2D.create(a,b,collision_mask)
+	ray.collide_with_areas = false
+	return get_world_2d().direct_space_state.intersect_ray(ray).is_empty()
+
+func visible_target():
+	var best = null
+	var nearest := INF
+	var range_limit: float = camp.LEASH if memory>0 or camp.engaged or camp.strike_grace>0 else 128.0
+	for hero in camp.game.coop.living(1):
+		if hero.hidden_from_enemies() or hero.position.distance_to(camp.position)>range_limit:
+			continue
+		var gap := position.distance_squared_to(hero.position)
+		if gap<nearest and clear_ray(position,hero.position):
+			nearest = gap
+			best = hero
+	return best
+
+func steering(target: Vector2,delta: float) -> Vector2:
+	var forward := position.direction_to(target)
+	var pad := forward.orthogonal()*(radius+0.6)
+	if clear_ray(position,target) and clear_ray(position+pad,target+pad) and clear_ray(position-pad,target-pad):
+		waypoints.clear()
+		return forward
+	route_time -= delta
+	if route_time<=0 or waypoints.is_empty():
+		route_time = 0.28
+		waypoints = camp.game.crypt.route(position,target)
+	# Skip already reached cells and shortcut only along wide, clear paths.
+	while waypoints.size()>0 and position.distance_to(waypoints[0])<4:
+		waypoints.remove_at(0)
+	for i in range(waypoints.size()-1,0,-1):
+		var point := waypoints[i]
+		var side := position.direction_to(point).orthogonal()*(radius+0.3)
+		if clear_ray(position+side,point+side) and clear_ray(position-side,point-side) and clear_ray(position,point):
+			return position.direction_to(point)
+	return forward if waypoints.is_empty() else position.direction_to(waypoints[0])
+
+func guard(delta: float):
+	var target = visible_target()
+	if target!=null:
+		if player!=target:
+			windup = 0
+		player = target
+		last_seen = target.position
+		memory = 2.1
+	else:
+		memory = maxf(0,memory-delta)
+		windup = 0
+	var destination := last_seen if memory>0 else home
+	var dist := position.distance_to(destination)
+	var reach := radius+(9 if small else 15)
+	velocity = Vector2.ZERO
+	if dist>(reach-4 if target!=null else 2.0):
+		var dir := steering(destination,delta)
+		velocity = dir*speed*(1.0 if memory>0 else 1.38)
+		body.flip_h = dir.x<0
+	elif memory<=0 and not camp.engaged:
+		health = max_health
+	if target!=null:
+		for ally in camp.fighters:
+			if ally!=self:
+				var gap: Vector2 = position-ally.position
+				velocity += gap.normalized()*maxf(0,radius+ally.radius+3-gap.length())*5
+		if windup>0:
+			velocity *= 0.1
+			windup = maxf(0,windup-delta)
+			if windup<=0:
+				if dist<=reach+5 and clear_ray(position,target.position):
+					target.damage(damage,position.direction_to(destination))
+				recovery = 0.85 if small else 1.15
+		elif dist<=reach and recovery<=0:
+			windup = 0.19 if small else (0.55 if kind in [1,2] else 0.31)
+	if knock.length()>10:
+		velocity = knock
+	knock = knock.move_toward(Vector2.ZERO,delta*800)
+	move_and_slide()
+	animate_body()
