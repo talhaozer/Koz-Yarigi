@@ -6,6 +6,17 @@ const Ultimate = preload("res://scripts/ultimate.gd")
 var turret
 var ultimate
 var dealing_ultimate := false
+const Crypt = preload("res://scripts/crypt.gd")
+const Arch = preload("res://scripts/arch.gd")
+const Night = preload("res://scripts/night.gd")
+var night := CanvasModulate.new()
+var sight: PointLight2D
+var crypt: Crypt
+var crypt_gate := Arch.new()
+var depths := false
+var crypt_actors: Node2D
+var crypt_effects: Node2D
+var crypt_chests := []
 const Jungle = preload("res://scripts/jungle.gd")
 const Camp = preload("res://scripts/camp.gd")
 const Chest = preload("res://scripts/chest.gd")
@@ -55,16 +66,21 @@ var home_effects: Node2D
 func _ready():
 	sound.name = "SoundManager"
 	add_child(sound)
+	night.color = Night.FOREST
+	add_child(night)
 	jungle.z_index = -3
 	add_child(jungle)
+	crypt_gate.position = Jungle.CRYPT
+	jungle.add_child(crypt_gate)
 	gate.position = Jungle.GATE
 	add_child(gate)
 	actors.y_sort_enabled = true
 	add_child(effects)
 	add_child(actors)
 	player.game = self
-	player.position = Jungle.HOME
+	player.position = Jungle.HOME+Vector2(0,33)
 	actors.add_child(player)
+	sight = Night.light(player,Vector2(0,-6),182,Color("fff2da"),1.03)
 	player.cast.connect(shoot)
 	player.launch_orb.connect(launch_orb)
 	player.hurt.connect(on_hurt)
@@ -90,7 +106,8 @@ func _ready():
 		chest.book = quests.book_order[chests.size()]
 		actors.add_child(chest)
 		chests.append(chest)
-	camera.position = Jungle.HOME
+	camera.position = player.position
+	focus_point = player.position
 	add_child(camera)
 	var layer := CanvasLayer.new()
 	add_child(layer)
@@ -110,7 +127,7 @@ func _ready():
 		begin(previous)
 	else:
 		hud.set_menu(Hud.Menu.SELECT)
-		print("Köz Yarığı v10 • Sekiz Mühür • karakter seçimi hazır")
+		print("Köz Yarığı v11 • Karanlık Mahzen • karakter seçimi hazır")
 
 func begin(index: int):
 	if started:
@@ -136,6 +153,8 @@ func _process(delta):
 		focus_point = focus_point.lerp(target,1.0-exp(-17.0*delta))
 		camera.position = focus_point.round()
 	if not locked and not won:
+		if depths:
+			crypt.explore(player.position)
 		stats.tick(delta)
 		xp_elapsed += delta
 	hud.queue_redraw()
@@ -147,7 +166,7 @@ func next_loot() -> int:
 	return loot.pop_back()
 
 func near_npc():
-	if not started or in_arena or ended or locked or player.casting or player.charging:
+	if not started or depths or in_arena or ended or locked or player.casting or player.charging:
 		return null
 	for npc in villagers:
 		if player.position.distance_to(npc.position)<47:
@@ -182,7 +201,7 @@ func scatter(amount: int,at: Vector2):
 func nearest_chest():
 	if in_arena or locked or ended or not started:
 		return null
-	for chest in chests:
+	for chest in (crypt_chests if depths else chests):
 		if not chest.opened and player.position.distance_to(chest.position)<38:
 			return chest
 	return null
@@ -353,6 +372,7 @@ func burst(at: Vector2,tint: Color,count: int):
 
 func popup(at: Vector2,value: String,tint: Color):
 	var label := Label.new()
+	label.material = Night.unlit()
 	label.text = value
 	label.position = at-Vector2(7,23)
 	label.add_theme_font_size_override("font_size",12)
@@ -392,17 +412,26 @@ func reset_world():
 	get_tree().reload_current_scene.call_deferred()
 
 func can_enter() -> bool:
-	return started and stats.pending==0 and not (locked or ended or in_arena or player.casting or get_tree().paused) and gate.overlaps_body(player)
+	return started and stats.pending==0 and not (locked or ended or in_arena or player.casting or get_tree().paused) and ((not depths and gate.overlaps_body(player)) or portal().overlaps_body(player))
 
 func enter_arena():
 	if can_enter():
-		transition(true)
+		if portal().overlaps_body(player):
+			transition(false,true)
+		else:
+			transition(true)
+
+func portal() -> Area2D:
+	return crypt.door if depths else crypt_gate
+
+func entry() -> Area2D:
+	return portal() if portal().overlaps_body(player) else gate
 
 func leave_arena():
 	if won and not locked:
 		transition(false)
 
-func transition(to_boss: bool):
+func transition(to_boss: bool,passage: bool=false):
 	locked = true
 	hud.enter_button.hide()
 	hud.return_button.hide()
@@ -413,15 +442,90 @@ func transition(to_boss: bool):
 	effects.process_mode = Node.PROCESS_MODE_DISABLED
 	var tw := create_tween()
 	tw.tween_property(curtain,"modulate:a",1.0,0.36).set_trans(Tween.TRANS_SINE)
-	tw.tween_callback(change_room.bind(to_boss))
+	if passage:
+		tw.tween_callback(switch_crypt)
+	else:
+		tw.tween_callback(change_room.bind(to_boss))
 	tw.tween_interval(0.06)
 	tw.tween_property(curtain,"modulate:a",0.0,0.4).set_trans(Tween.TRANS_SINE)
 	tw.tween_callback(unlock)
+
+func atmosphere():
+	night.color = Color.WHITE if in_arena else (Night.DEPTHS if depths else Night.FOREST)
+	sight.enabled = not in_arena
+	sight.texture_scale = (116.0 if depths else 182.0)/96
+	sight.energy = 1.25 if depths else 1.03
+
+func switch_crypt():
+	for obj in effects.get_children():
+		if obj.get_script() in [Arrow,Turret,Ultimate,preload("res://scripts/magic_projectile.gd")]:
+			obj.queue_free()
+	actors.hide()
+	effects.hide()
+	depths = not depths
+	if depths:
+		home_actors = actors
+		home_effects = effects
+		for node in [jungle,gate]:
+			node.hide()
+			node.process_mode = Node.PROCESS_MODE_DISABLED
+		if not crypt:
+			crypt = Crypt.new()
+			crypt.z_index = -3
+			add_child(crypt)
+			crypt_actors = Node2D.new()
+			crypt_actors.y_sort_enabled = true
+			crypt_effects = Node2D.new()
+			for node in [crypt_effects,crypt_actors]:
+				node.process_mode = Node.PROCESS_MODE_DISABLED
+				add_child(node)
+			actors = crypt_actors
+			for i in range(1,Crypt.CENTERS.size()):
+				var group := Camp.new()
+				group.game = self
+				group.dark = true
+				group.kind = [0,3,0,2,1,2,3,0,1][i]
+				group.position = Crypt.CENTERS[i]
+				crypt.add_child(group)
+			for p in Crypt.CHESTS:
+				var chest := Chest.new()
+				chest.game = self
+				chest.position = p
+				chest.hidden_cache = true
+				actors.add_child(chest)
+				crypt_chests.append(chest)
+		actors = crypt_actors
+		effects = crypt_effects
+		crypt.show()
+		crypt.process_mode = Node.PROCESS_MODE_INHERIT
+	else:
+		crypt.vision.leave()
+		crypt.hide()
+		crypt.process_mode = Node.PROCESS_MODE_DISABLED
+		actors = home_actors
+		effects = home_effects
+		for node in [jungle,gate]:
+			node.show()
+			node.process_mode = Node.PROCESS_MODE_INHERIT
+	actors.show()
+	effects.show()
+	player.reparent(actors)
+	player.position = Crypt.SPAWN if depths else Jungle.CRYPT+Vector2(0,59)
+	player.refresh_pose()
+	focus_point = player.position
+	camera.position = focus_point
+	camera.offset = Vector2.ZERO
+	shake = 0
+	atmosphere()
+	if depths:
+		crypt.vision.enter(player,sight,actors,effects)
+	hud.queue_redraw()
 
 func change_room(to_boss: bool):
 	camera.offset = Vector2.ZERO
 	shake = 0
 	in_arena = to_boss
+	atmosphere()
 	won = false
 	if to_boss:
 		home_actors = actors

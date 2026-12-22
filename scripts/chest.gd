@@ -4,6 +4,7 @@ const LID = ["..##########..",".#oyyyyyyyyo#.","#yoBByyyyBBoy#","#yBbbbyybbbBy#"
 const BOX = ["#yyyywwwwyyyy#","#obBB#yy#BBbo#","#ybBB####BByy#","#obbbbbbbbbbo#","#yooBBBBBBooy#","##############"]
 var game
 var book: int
+var hidden_cache := false
 var opened := false
 var lid := Sprite2D.new()
 var glow: Sprite2D
@@ -18,13 +19,22 @@ func _ready():
 		add_child(part)
 	glow = Art.glow(self,Vector2(0,-4),Color("ffbc36aa"),39)
 	glow.show_behind_parent = true
+	if hidden_cache:
+		glow.modulate.a = 0.12
 
 func open():
 	if opened:
 		return
 	opened = true
 	game.sound.play("chest")
-	game.drop_relic(book,position+Vector2(17,6))
+	if hidden_cache:
+		var missing: int = game.quests.missing_book()
+		game.drop_relic(missing if missing>=0 else game.quests.rng.randi_range(8,11),position+Vector2(17,6))
+	elif not game.quests.books[book]:
+		game.drop_relic(book,position+Vector2(17,6))
+	else:
+		game.stats.bag[3] += 1
+		game.popup(position-Vector2(24,35),"+1 XP Kristali",Color("89ffce"))
 	var id: int = game.next_loot()
 	game.stats.bag[id] += 1
 	game.burst(position,Color("ffe494"),24)

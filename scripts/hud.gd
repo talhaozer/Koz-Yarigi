@@ -224,7 +224,14 @@ func _process(_delta):
 		talk_button.position = npc.get_global_transform_with_canvas().origin-Vector2(34,65)
 	enter_button.visible = menu==Menu.CLOSED and game.can_enter()
 	if enter_button.visible:
-		enter_button.position = game.gate.get_global_transform_with_canvas().origin-Vector2(22,76)
+		var dest: Area2D = game.entry()
+		enter_button.text = ("Ormana dön" if game.depths else "Zindana gir") if dest!=game.gate else "Gir"
+		enter_button.size = Vector2(84 if dest!=game.gate else 44,22)
+		var pos := dest.get_global_transform_with_canvas().origin
+		var offset := Vector2(enter_button.size.x/2,96 if dest!=game.gate else 84)
+		if game.depths:
+			offset = Vector2(138,37)
+		enter_button.position = (pos-offset).clamp(Vector2(8,5),Vector2(340,196))
 	var chest = game.nearest_chest()
 	loot_button.visible = menu==Menu.CLOSED and chest!=null
 	if loot_button.visible:
@@ -572,7 +579,10 @@ func draw_tracker(at: Vector2):
 	var q = game.quests
 	var id: int = q.pinned
 	if id==0:
-		if not game.in_arena:
+		if game.depths:
+			panel(Rect2(at,Vector2(118,21)),Color("685574"))
+			words(at+Vector2(0,14),"Çıkış   •   Güney  [F]",10,GOLD,118)
+		elif not game.in_arena:
 			panel(Rect2(at,Vector2(118,21)),Color("496660"))
 			words(at+Vector2(0,14),"Görevler tamam" if q.stage.count(3)==4 else "NPC ile konuş  [E]",10,GOLD,118)
 		return
@@ -590,6 +600,25 @@ func draw_tracker(at: Vector2):
 		words(row+Vector2(84,12),q.status(req,game),8,col,29)
 	words(at+Vector2(0,33+17*reqs.size()),"Teslime hazır" if q.ready(id,game) else q.TITLES[id-1][q.stage[id]],9,GOLD,118)
 
+func crypt_map():
+	var zone = game.crypt
+	var origin := Vector2(365,8)
+	var scale_map := Vector2(107,80)
+	var ratio: Vector2 = scale_map/Vector2(zone.SIZE)/zone.TILE
+	panel(Rect2(360,4,117,88),Color("917793"))
+	draw_rect(Rect2(origin,scale_map),Color("050512"))
+	draw_texture_rect(zone.fog,Rect2(origin,scale_map),false)
+	if zone.known(zone.EXIT):
+		draw_rect(Rect2(origin+zone.EXIT*ratio-Vector2(2,2),Vector2(4,4)),GOLD)
+	for chest in game.crypt_chests:
+		if zone.known(chest.position) and not chest.opened:
+			draw_rect(Rect2(origin+chest.position*ratio-Vector2.ONE,Vector2(2,2)),GOLD)
+	for drop in game.get_tree().get_nodes_in_group("relics"):
+		if drop.is_visible_in_tree() and zone.known(drop.position):
+			draw_circle(origin+drop.position*ratio,2,Relic.color(drop.id).lightened(0.4))
+	draw_circle(origin+game.player.position*ratio,2.2,Color.WHITE)
+	draw_tracker(Vector2(359,97))
+
 func draw_map():
 	panel(Rect2(360,4,117,88),Color("507569"))
 	for route in Land.ROUTES:
@@ -598,12 +627,19 @@ func draw_map():
 			points.append(pin(p))
 		draw_polyline(points,Color("34605b"),6)
 		draw_polyline(points,Color("92ab83"),1)
+	draw_circle(pin(Land.HOME),6,Color("916537"))
+	draw_arc(pin(Land.HOME),6,0,TAU,20,GOLD,1)
+	var entrance := pin(Land.CRYPT)
+	draw_rect(Rect2(entrance-Vector2(3,3),Vector2(6,6)),Color("c299ff"))
+	draw_rect(Rect2(entrance-Vector2(1,1),Vector2(2,4)),INK)
 	for npc in game.villagers:
 		draw_rect(Rect2(pin(npc.position)-Vector2(1.5,1.5),Vector2(3,3)),game.quests.COLORS[npc.id])
 	draw_tracker(Vector2(359,97))
 	if game.quests.pinned:
 		draw_arc(pin(game.villagers[game.quests.pinned].position),4.5,0,TAU,16,GOLD,1)
 	for drop in game.get_tree().get_nodes_in_group("relics"):
+		if not drop.is_visible_in_tree():
+			continue
 		draw_circle(pin(drop.position),2.1,Relic.color(drop.id).lightened(0.3))
 	for camp in game.camps:
 		var at := pin(camp.position)
@@ -647,12 +683,25 @@ func _draw():
 	draw_rect(Rect2(-29,42,144,6),INK)
 	draw_rect(Rect2(-28,43,142.0*game.stats.xp/game.stats.needed,4),Color("47dcaf"))
 	draw_set_transform(Vector2.ZERO)
-	if not game.in_arena:
+	if game.depths:
+		crypt_map()
+		var room_name := "Taş Koridor"
+		for i in game.crypt.rooms.size():
+			if game.crypt.rooms[i].has_point(hero.position):
+				room_name = game.crypt.NAMES[i]
+				break
+		words(Vector2(6,245),room_name,11,Color("d9bcff"))
+		words(Vector2(6,261),"ZİNDAN    •    TAB",9,WHITE)
+	elif not game.in_arena:
 		draw_map()
 		var place := "Karanlık Orman"
 		for camp in game.camps:
 			if hero.position.distance_to(camp.position)<138:
 				place = Land.TITLES[camp.kind]
+		if hero.position.distance_to(Land.HOME)<136:
+			place = "Köz Meydanı"
+		elif hero.position.distance_to(Land.CRYPT)<120:
+			place = "Karanlık Mahzen"
 		if hero.position.distance_to(Land.GATE)<119:
 			place = "Köz Mağarası"
 		words(Vector2(6,245),place,11,GOLD)

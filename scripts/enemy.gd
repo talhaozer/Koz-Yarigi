@@ -31,12 +31,28 @@ func _ready():
 	speed = ([81,0,0,85] if small else [60,33,39,67,55])[kind]
 	damage = ([7,0,0,9] if small else [13,24,27,17,31])[kind]
 	size_factor = 0.86 if small else [1.45,2.05,2.1,1.6,2.35][kind]
+	if camp.dark:
+		tint = Color("b687ff") if kind%2 else Color("ff6288")
+		max_health = roundi(max_health*1.55)
+		damage += 6
+		reward = roundi(reward*1.5)
+		speed *= 1.09
 	radius = size_factor*7.2
 	var shape := CircleShape2D.new()
 	shape.radius = radius
 	$CollisionShape2D.shape = shape
 	health = max_health
 	body.texture = Beasts.sprite(kind)
+	if camp.dark:
+		var rows: Array = [Beasts.BIRD,Beasts.STONE,Beasts.THORN,Beasts.WOLF][kind].duplicate()
+		for i in rows.size():
+			for key in ["o","b","t","A"]:
+				rows[i] = rows[i].replace(key,"v")
+			for key in ["B","a","T"]:
+				rows[i] = rows[i].replace(key,"V")
+			rows[i] = rows[i].replace("w","p").replace("y","p")
+		body.texture = Art.icon(rows,"crypt_enemy"+str(kind))
+		preload("res://scripts/night.gd").light(self,Vector2(0,-7),41,tint,0.78)
 	body.scale = Vector2.ONE*size_factor
 	age = randf()*4
 	if not small:

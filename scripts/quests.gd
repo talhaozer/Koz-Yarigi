@@ -170,6 +170,13 @@ func _init():
 			chain.append(reqs)
 		contracts.append(chain)
 
+func missing_book() -> int:
+	var missing := []
+	for i in books.size():
+		if not books[i]:
+			missing.append(i)
+	return -1 if missing.is_empty() else missing.pick_random()
+
 func roll_gem() -> int:
 	return rng.randi_range(8,11) if rng.randf()<GEM_CHANCE else -1
 

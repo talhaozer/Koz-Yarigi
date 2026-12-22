@@ -1,4 +1,4 @@
-# Köz Yarığı v10 — Sekiz Mühür
+# Köz Yarığı v11 — Karanlık Mahzen
 
 Tek oyunculu, oturum tabanlı bir aksiyon RPG’si. Godot 4.3+ için GDScript ile hazırlandı. Godot 4.7.1 ile test edildi. Haritayı, karakterleri, efektleri ve sesleri oyun üretir. İnternet, harici görsel ve ses dosyası gerekmez.
 
@@ -13,12 +13,22 @@ Godot’ta project.godot dosyasını içe aktar ve F5 ile çalıştır. Pencere 
 | Sol tık veya Boşluk | Temel saldırı |
 | Q ve E | Karakter yetenekleri. Yakında konuşma düğmesi görünürken E diyalog açar. |
 | R | Enerji doluyken ulti, ölünce aynı karakterle yeni oyun |
-| F veya ekrandaki düğme | Yakındaki sandığı aç veya mağaraya gir |
+| F veya ekrandaki düğme | Yakındaki sandığı aç, mağaraya gir veya zindan kapısını kullan |
 | J | Kabul ettiğin görevler arasında geçiş yap |
 | Tab | Envanter ve statlar. Eşyayı kullanmak için simgesine veya satırına tıkla. |
 | Esc | Duraklat, görüntü modunu değiştir, yeniden başlat veya ana menüye dön |
 
 Karakter oturum boyunca sabittir. Ana menüye dönmek ve yeniden başlatmak bütün ilerlemeyi siler. Kayıt sistemi yoktur.
+
+## Köz Meydanı ve Karanlık Mahzen
+
+Meydandaki kamp ateşinin solunda tüccar Mira, sağında bilge Eren bulunur. Sağ üstteki haritada beyaz nokta seni, altın halka meydanı, mor kemer zindanı ve kırmızı baklava Ejderha Mağarası’nı gösterir.
+
+Meydandan güneye in. İlk büyük kavşakta batıya, kurtlara giden yola sap. İkinci ayrımda güneye dön. Mor ışıklı taş kemere yaklaş ve Zindana gir düğmesine tıkla veya F’ye bas. Dönüş için başlangıç odasının güneyindeki altın ışıklı kemeri kullan.
+
+Zindanda dokuz oda, sekiz koridor, dört gizli sandık ve 18 muhafız var. İlk girişte haritada sadece sen görünürsün. Yürüdükçe altı hücrelik bir yarıçap içinde dolaşılabilir zemin açılır. Aynı oyunda ormana gidip gelirken keşfin, açılmış sandıkların ve toplamadığın ganimetlerin korunur. Zindan muhafızları yeniden doğmaz. İksir süreleri ve yeteneklerin bekleme süreleri bölge değiştirince sıfırlanmaz.
+
+Zindandaki yaratıkların ormandaki türlerine göre yaklaşık %55 daha fazla canı vardır, vuruşları 6 ek hasar verir ve yaklaşık %50 daha fazla XP bırakırlar. Her birinden bağımsız olarak %18 olasılıkla bir mücevher, %30 olasılıkla koleksiyonunda eksik bir kitap düşebilir. Zindan sandıkları normal ganimete ek olarak eksik bir kitap, koleksiyon tamamlandıysa mücevher verir. Ormanda önceden edindiğin bir kitabın sandığına rastlarsan ek bir XP kristali alırsın.
 
 ## Sekiz Mühür
 
@@ -35,9 +45,9 @@ Her yeni oyunda görev koşulları ve kitapların sandıklardaki yerleri yeniden
 
 ### Kitaplar ve mücevherler
 
-Sekiz sandıkta sekiz farklı kitap vardır. Kızıl Alev, Gölge, Bilgelik, Doğa, Yıldırım, Kadim Zırh, Ölüm ve Gelgit kitapları yere çıkar ve yaklaştığında toplanır. Kitaplar görev tesliminde sende kalır. Gerekli iksirler ve mücevherler ancak tüm koşullar sağlandığında harcanır.
+Ormandaki sekiz sandıkta sekiz farklı kitap vardır. Kızıl Alev, Gölge, Bilgelik, Doğa, Yıldırım, Kadim Zırh, Ölüm ve Gelgit kitapları yere çıkar ve yaklaştığında toplanır. Kitaplar görev tesliminde sende kalır. Gerekli iksirler ve mücevherler ancak tüm koşullar sağlandığında harcanır.
 
-Her yaratık, Kül Muhafızı ve ejderha yenildiğinde tek bir mücevher düşme ihtimali toplam %4’tür. Yakut, Safir, Zümrüt ve Karanlık Elmas eşit olasılıklıdır. Her görev zincirinin son aşaması farklı bir mücevher ister. Ejderha mücevher düşürürse ormana dönüşte mağara girişinde toplayabilirsin. Toplanmayan kitap ve taşlar süreyle kaybolmaz. Mini haritada renkli noktalarla görünür.
+Ormandaki her yaratık, Kül Muhafızı ve ejderha yenildiğinde tek bir mücevher düşme ihtimali toplam %4’tür. Yakut, Safir, Zümrüt ve Karanlık Elmas eşit olasılıklıdır. Her görev zincirinin son aşaması farklı bir mücevher ister. Ejderha mücevher düşürürse ormana dönüşte mağara girişinde toplayabilirsin. Toplanmayan kitap ve taşlar süreyle kaybolmaz. Mini haritada renkli noktalarla görünür.
 
 Tab ile çantayı aç ve sol alttan Kitaplar ve mücevherler düğmesini seç. Bu sayfada eksik kitaplar, taş sayıları ve her NPC için tamamlanan görev sayısı görünür. Oturum sıfırlandığında tüm ödüller ve görevler sıfırlanır.
 
@@ -56,13 +66,13 @@ Mini haritada beyaz nokta sensin. Altın kareler açılmamış sandıkları, kı
 | Güneydoğu | Kızıl Dev | 115 |
 | Güneybatı | Alfa kurt ve iki küçük kurt | 106 |
 
-Kampa yaklaşmak ya da uzaktan bir yaratığa vurmak grubu harekete geçirir. Yeterince uzaklaşıp saldırıyı kesersen hayatta kalanlar yuvalarına döner ve iyileşir. Son yaratığın ölümünden 35 saniye sonra kamp yenilenir. Mağaradayken orman bekler. Ejderhayı yendiğinde aynı karakter ve envanterle ormana dönebilirsin.
+Kampa yaklaşmak ya da uzaktan bir yaratığa vurmak grubu harekete geçirir. Yeterince uzaklaşıp saldırıyı kesersen hayatta kalanlar yuvalarına döner ve iyileşir. Ormandaki normal kamplarda son yaratığın ölümünden 35 saniye sonra kamp yenilenir. Mağaradayken orman bekler. Ejderhayı yendiğinde aynı karakter ve envanterle ormana dönebilirsin.
 
 Kamp yaratıkları ve 510 canlı Kül Muhafızı öldükleri yerde yeşil XP küreleri bırakır. Yaklaşınca küreler sana doğru çekilir. Tecrübe yalnızca küreler toplandığında eklenir. Kül Muhafızı 145 XP, ejderha 200 XP verir. Ejderha yenildiğinde küreleri ormana dönüşte mağaranın önüne taşınır. Çantadaki XP kristalleri kullanıldığında doğrudan XP verir.
 
 İlk seviye 100 XP ister. Sonraki her eşik 35 XP artar. Fazla XP korunur. Her seviye artışında kartlardan birini tıklayarak veya numarasına basarak seç. Kazandığın özellikler oturum sonuna kadar sürer.
 
-Sekiz sandığın her biri bir kez açılır. İksir veya XP kristali doğrudan çantana girer. Kitabı almak için yanına yaklaş. İlk dört sandıktan rastgele sırayla her türden birer eşya çıkar. Can iksiri 40 can yeniler ve canın tamken tüketilmez. Güç veya hız iksiri 10 saniye boyunca ilgili değeri %30 artırır. Tekrar içmek süreyi yeniler. XP kristali 65 XP verir.
+Ormandaki sekiz sandığın her biri bir kez açılır. İksir veya XP kristali doğrudan çantana girer. Kitabı almak için yanına yaklaş. İlk dört sandıktan rastgele sırayla her türden birer eşya çıkar. Can iksiri 40 can yeniler ve canın tamken tüketilmez. Güç veya hız iksiri 10 saniye boyunca ilgili değeri %30 artırır. Tekrar içmek süreyi yeniler. XP kristali 65 XP verir.
 
 ## Karakterler
 

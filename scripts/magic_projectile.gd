@@ -33,6 +33,7 @@ func _ready():
 		$CollisionShape2D.shape = wave_shape
 		collision_mask = 1
 	var tint := Color("ce7aff") if charged else Color("4cefff")
+	preload("res://scripts/night.gd").light(self,Vector2.ZERO,95 if charged else 66,tint,1.32)
 	aura = Art.glow(self,Vector2.ZERO,Color(tint,0.78),43 if charged else 34)
 	dust = Art.sparks(self,tint,36)
 	dust.show_behind_parent = true

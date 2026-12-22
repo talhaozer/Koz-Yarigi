@@ -30,8 +30,10 @@ func _ready():
 	var sprite := Sprite2D.new()
 	sprite.texture = ImageTexture.create_from_image(stone)
 	sprite.position.y = -36
+	sprite.show_behind_parent = true
 	add_child(sprite)
 	for x in [-29,29]:
+		preload("res://scripts/night.gd").light(self,Vector2(x,-14),91,Color("ff714b"),1.45)
 		Art.glow(self,Vector2(x,-14),Color("ff3917b0"),38)
 		Art.sparks(self,Color("ff5212"),12).position = Vector2(x,-14)
 	Art.glow(self,Vector2(0,-6),Color("dd131454"),65)

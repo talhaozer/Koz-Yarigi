@@ -23,6 +23,8 @@ func _ready():
 	if id<2:
 		var stall := Sprite2D.new()
 		stall.texture = Art.icon(["..###############..",".#yyyyyyyyyyyyyyy#.","#rrwwrrwwrrwwrrwwr#","#rrwwrrwwrrwwrrwwr#","#BBbbBBbbBBbbBBbbB#",".##..##..##..##.##.",".#B#...........#B#.",".#B#...........#B#.",".#B#...........#B#.",".#B#...........#B#.",".#B#...........#B#.",".#B#...........#B#.",".###...........###."],"awning")
+		if id==1:
+			stall.texture = Art.icon(["........#y#........","......##TTT##......","....##TtTtTtT##....","..##TtTtTtTtTtT##..","##yyyyyyyyyyyyyyy##","#BBBBBBBBBBBBBBBBB#","#byVArb#####AgyVrb#","#bovArb#####Agovrb#","#byyyyb#####yyyyyb#","#bgvAbb#####VVotrB#","#bgVAbb#####VyoTrB#","#bBBBBB#####BBBBBb#","###.............###"],"library")
 		stall.modulate = Q.COLORS[id].lightened(0.35)
 		stall.position.y = -20
 		stall.scale = Vector2.ONE*3

@@ -12,6 +12,7 @@ var spark := Sprite2D.new()
 
 func _ready():
 	phase = randf()*TAU
+	spark.material = preload("res://scripts/night.gd").unlit()
 	spark.texture = Art.icon(["..LL..",".LggLL","LgWgyL","LggyyL",".LyyL.","..LL.."],"green_xp")
 	add_child(spark)
 	Art.glow(spark,Vector2.ZERO,Color("b7ff37bd"),17).show_behind_parent = true
@@ -27,7 +28,7 @@ func _physics_process(delta):
 	var dist := global_position.distance_to(goal)
 	if age<0.34:
 		var next: Vector2 = global_position+impulse*delta
-		if game.in_arena or Geometry2D.is_point_in_polygon(next,game.jungle.rim):
+		if game.in_arena or Geometry2D.is_point_in_polygon(next,game.crypt.rim if game.depths else game.jungle.rim):
 			global_position = next
 		else:
 			impulse *= -0.6

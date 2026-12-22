@@ -48,6 +48,7 @@ func _ready():
 	angle = hero.mouse_heading().angle()
 	var tint := BLUE if kind==MAGE else (VIOLET if kind==SCYTHE else FIRE)
 	glow = Art.glow(self,start,Color(tint,0.68),62)
+	preload("res://scripts/night.gd").light(glow,Vector2.ZERO,75,tint,1.15)
 	motes = Art.sparks(self,tint,54)
 	motes.position = start
 	motes.initial_velocity_max = 86
@@ -110,16 +111,23 @@ func targets(a: Vector2,b: Vector2,radius: float) -> Array:
 	return found.keys()
 
 func prepare_star():
+	var radius := STAR_RADIUS
 	var reach := clampf(start.distance_to(hero.get_global_mouse_position()),STAR_RADIUS,112)
 	center = start+Vector2.from_angle(angle)*reach
 	if game.in_arena:
 		var margin := Vector2.ONE*STAR_RADIUS
 		center = center.clamp(Vector2(-45,-9)+margin,Vector2(525,279)-margin)
+	elif game.depths:
+		center = game.crypt.safe_center(center,start,STAR_RADIUS+8)
+		var edges: PackedVector2Array = game.crypt.rim
+		for i in edges.size():
+			var near := Geometry2D.get_closest_point_to_segment(center,edges[i-1],edges[i])
+			radius = minf(radius,center.distance_to(near)-8.0)
 	else:
 		center = game.jungle.safe_center(center,STAR_RADIUS+8)
 	var first := center.angle_to_point(start) if center!=start else angle+PI
 	for i in ORDER:
-		path.append(center+Vector2.from_angle(first+TAU*i/5.0)*STAR_RADIUS)
+		path.append(center+Vector2.from_angle(first+TAU*i/5.0)*radius)
 	hero.fire.visible = true
 	hero.fire.emitting = true
 	hero.ember.visible = true
@@ -239,6 +247,7 @@ func prepare_beam():
 	impact.gravity = Vector2(0,85)
 	impact.scale_amount_max = 2.2
 	end_light = Art.glow(self,start,Color("269affdf"),43)
+	preload("res://scripts/night.gd").light(end_light,Vector2.ZERO,62,Color("499aff"),0.95)
 	end_light.hide()
 	motes.emitting = false
 	motes.lifetime = 0.16

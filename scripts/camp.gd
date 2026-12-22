@@ -4,6 +4,7 @@ const RESPAWN = 35.0
 const LEASH = 242.0
 var game
 var kind := 0
+var dark := false
 var fighters := []
 var engaged := false
 var cooldown := 0.0
@@ -46,18 +47,26 @@ func alert():
 
 func lost(foe):
 	fighters.erase(foe)
-	game.drop_relic(game.quests.roll_gem(),foe.position)
+	if dark:
+		if game.quests.rng.randf()<0.18:
+			game.drop_relic(game.quests.rng.randi_range(8,11),foe.position)
+		if game.quests.rng.randf()<0.3:
+			game.drop_relic(game.quests.missing_book(),foe.position+Vector2(8,0))
+	else:
+		game.drop_relic(game.quests.roll_gem(),foe.position)
 	if fighters.is_empty():
 		engaged = false
-		cooldown = RESPAWN if kind!=4 else 0.0
+		cooldown = RESPAWN if kind!=4 and not dark else 0.0
 		if kind==4:
 			game.quests.slain = true
-		else:
+		elif not dark:
 			game.quests.clears += 1
 		strike_grace = 0
 	game.scatter(foe.reward,foe.position)
 
 func _physics_process(delta):
+	if fighters.is_empty() and dark:
+		return
 	if game.ended or game.locked or (kind==4 and game.quests.slain):
 		return
 	if cooldown>0:
