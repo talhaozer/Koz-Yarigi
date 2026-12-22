@@ -27,9 +27,17 @@ var needed := 100
 var pending := 0
 var options := []
 var ranks := {}
-var bag := [0,0,0,0]
+const Inventory = preload("res://scripts/inventory.gd")
+var inventory: Inventory
+var bag: Array:
+	get: return inventory.inventory_data.bag
+	set(value): inventory.inventory_data.bag = value
 var strength := 0.0
 var haste := 0.0
+
+func _init(items: Inventory=Inventory.new()):
+	inventory = items
+
 func rank(key: String) -> int:
 	return ranks.get(key,0)
 

@@ -25,11 +25,12 @@ const Orb = preload("res://scenes/xp_orb.tscn")
 const NPC = preload("res://scripts/villager.gd")
 const RelicDrop = preload("res://scripts/relic_drop.gd")
 const Quests = preload("res://scripts/quests.gd")
-var quests := Quests.new()
+var inventory := preload("res://scripts/inventory.gd").new()
+var quests := Quests.new(inventory)
 var villagers := []
 const Stats = preload("res://scripts/progression.gd")
 const SoundManager = preload("res://scripts/sound_manager.gd")
-var stats := Stats.new()
+var stats := Stats.new(inventory)
 var sound := SoundManager.new()
 var camps := []
 var chests := []
@@ -65,6 +66,7 @@ var home_actors: Node2D
 var home_effects: Node2D
 
 func _ready():
+	inventory.restored.connect(quests.refresh_health.bind(player))
 	coop.name = "Coop"
 	add_child(coop)
 	sound.name = "SoundManager"
@@ -130,7 +132,7 @@ func _ready():
 		begin(previous)
 	else:
 		hud.set_menu(Hud.Menu.SELECT)
-		print("Köz Yarığı v13 • Karanlık Mahzen • karakter seçimi hazır")
+		print("Köz Yarığı v14 • Karanlık Mahzen • karakter seçimi hazır")
 
 func begin(index: int):
 	if started:

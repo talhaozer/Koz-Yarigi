@@ -20,17 +20,21 @@ const POOLS = [
 const REWARDS = [["2 XP Kristali","Elmas ayakkabı","Üstün güç +%15"],["Demir başlık ve ayakkabı","2 Güç İksiri","Kalıcı +1 savunma"],["Çelik gövde","3 Can İksiri","Kalıcı +8 azami can"],["2 Hız İksiri","Altın bacaklık","Kalıcı +4 hız"]]
 const COLORS = [Color("ffbd60"),Color("7df8ce"),Color("ff7862"),Color("d698ff"),Color("8acfff")]
 const METAL = ["Demir","Çelik","Altın","Elmas"]
-const SLOTS = ["Kafa","Gövde","Bacak","Ayak"]
+const Inventory = preload("res://scripts/inventory.gd")
+const SLOTS = Inventory.SLOTS
+var inventory: Inventory
 const GEAR = [["Miğfer","Zırh","Baldır Zırhı","Çizme"],["Şapka","Cübbe","Şalvar","Bot"],["Başlık","Yelek","Dizlik","Çizme"],["Maske","Pelerin","Baldırlık","Çizme"]]
-const PART = [0,1,2,3,3]
-const MAT = [0,1,2,3,0]
+const PART = Inventory.PART
+const MAT = Inventory.MAT
 const BONUS = ["+1 savunma","+5 azami can","+1 savunma","+3 hız","+2 hız"]
 const TRADES = [[0,1,1],[1,1,2],[3,2,0]]
 var stage := [0,0,0,0,0]
 var active := [false,false,false,false,false]
 var pinned := 0
 var contracts := [[]]
-var gems := [0,0,0,0]
+var gems: Array:
+	get: return inventory.inventory_data.gems
+	set(value): inventory.inventory_data.gems = value
 var book_order := [0,1,2,3,4,5,6,7]
 var clears := 0
 var dragons := 0
@@ -38,9 +42,15 @@ var sacrificed := false
 var rng := RandomNumberGenerator.new()
 var finished := false
 var slain := false
-var books := [false,false,false,false,false,false,false,false]
-var owned := [false,false,false,false,false]
-var worn := [-1,-1,-1,-1]
+var books: Array:
+	get: return inventory.inventory_data.books
+	set(value): inventory.inventory_data.books = value
+var owned: Array:
+	get: return inventory.inventory_data.owned
+	set(value): inventory.inventory_data.owned = value
+var worn: Array:
+	get: return inventory.inventory_data.worn
+	set(value): inventory.inventory_data.worn = value
 var spent := 0
 var note := ""
 
@@ -59,15 +69,12 @@ func equip(id: int,game):
 		return
 	var slot: int = PART[id]
 	var remove: bool = worn[slot]==id
-	for old in worn:
-		if old>=0 and PART[old]!=slot and MAT[old]==MAT[id]:
-			note = METAL[MAT[id]]+" zaten takılı. Önce diğer parçayı çıkar."
-			return
+	if inventory.conflict(id,worn):
+		note = METAL[MAT[id]]+" zaten takılı. Önce diğer parçayı çıkar."
+		return
 	worn[slot] = -1 if remove else id
-	var hero = game.player
-	hero.max_health = maximum(hero)
-	hero.hp = minf(hero.hp,hero.max_health)
-	note = title(id,hero.role)+(" çıkarıldı" if remove else " kuşanıldı")
+	refresh_health(game.player)
+	note = title(id,game.player.role)+(" çıkarıldı" if remove else " kuşanıldı")
 	game.sound.play("equip")
 
 func icon(id: int) -> Texture2D:
@@ -134,8 +141,7 @@ func act(id: int,index: int,game):
 		40: bag[2] += 2
 		41: owned[2] = true
 	var hero = game.player
-	hero.max_health = maximum(hero)
-	hero.hp = minf(hero.hp,hero.max_health)
+	refresh_health(hero)
 	if id==3 and tier==2:
 		hero.heal(8)
 	note = "Kazandın  •  "+REWARDS[id-1][tier]
@@ -143,10 +149,15 @@ func act(id: int,index: int,game):
 		cycle()
 	game.sound.play("quest")
 
+func refresh_health(hero):
+	hero.max_health = maximum(hero)
+	hero.hp = minf(hero.hp,hero.max_health)
+
 func maximum(hero) -> int:
 	return 100+4*hero.rank("vigor")-10*int(sacrificed)+5*int(worn[1]>=0)+8*int(stage[3]==3)
 
-func _init():
+func _init(items: Inventory=Inventory.new()):
+	inventory = items
 	rng.randomize()
 	book_order.shuffle()
 	var jewels := [0,1,2,3]

@@ -18,13 +18,10 @@ var retry := Button.new()
 
 enum Menu { CLOSED, PAUSE, SELECT, BAG, LEVEL, TALK }
 const Relic = preload("res://scripts/relic_art.gd")
-var collection_button: Button
-var collection := false
+var inventory_view := preload("res://scripts/inventory_view.gd").new()
 var talk_button: Button
 var speaker := 0
 var responses := []
-var armor := []
-var parts := []
 var selected := 0
 var start_button: Button
 var address := LineEdit.new()
@@ -34,7 +31,6 @@ var cancel_button: Button
 var menu_button: Button
 var loot_button: Button
 var close_button: Button
-var slots := []
 var upgrades := []
 const Land = preload("res://scripts/jungle.gd")
 const NAMES = ["Savaşçı","Büyücü","Okçu","Cellat"]
@@ -117,16 +113,12 @@ func _ready():
 	loot_button = button("Aç  [F]",Rect2(0,0,54,20),game.interact)
 	close_button = button("Kapat  [Tab]",Rect2(182,231,116,21),close_menu)
 	close_button.add_theme_font_size_override("font_size",9)
-	for i in 4:
-		slots.append(tile(Rect2(14,41+i*31,134,28),game.consume.bind(i)))
-	collection_button = button("Koleksiyon",Rect2(14,231,139,21),flip_collection)
-	collection_button.add_theme_font_size_override("font_size",9)
+	inventory_view.name = "Inventory"
+	inventory_view.hide()
+	add_child(inventory_view)
 	talk_button = button("Konuş  [E]",Rect2(0,0,68,20),talk)
 	for i in 4:
 		responses.append(button("",Rect2(95,102+i*26,290,22),respond.bind(i)))
-		parts.append(tile(Rect2(Vector2(168+107*(i%2),54+60*floori(i/2.0)),Vector2(33,33)),remove_gear.bind(i)))
-	for i in 5:
-		armor.append(tile(Rect2(14+i*91,184,88,44),toggle_gear.bind(i)))
 	for i in 3:
 		upgrades.append(tile(Rect2(42+i*134,91,128,101),pick.bind(i)))
 	for i in 4:
@@ -221,13 +213,6 @@ func center_window():
 	get_window().move_to_center()
 	restore_window = false
 
-func flip_collection():
-	collection = not collection
-	collection_button.text = "Ekipman ve iksirler" if collection else "Kitaplar ve mücevherler"
-	for b in slots+armor+parts:
-		b.visible = not collection
-	queue_redraw()
-
 func talk():
 	var npc = game.near_npc()
 	if menu!=Menu.CLOSED or npc==null:
@@ -253,15 +238,6 @@ func respond(index: int):
 	if menu==Menu.TALK:
 		game.quests.act(speaker,index,game)
 		refresh_talk()
-
-func toggle_gear(id: int):
-	if menu==Menu.BAG:
-		game.quests.equip(id,game)
-		queue_redraw()
-
-func remove_gear(slot: int):
-	if game.quests.worn[slot]>=0:
-		toggle_gear(game.quests.worn[slot])
 
 func _process(_delta):
 	var npc = game.near_npc()
@@ -365,9 +341,7 @@ func close_menu():
 
 func set_menu(next: int):
 	menu = next
-	collection = false
-	collection_button.visible = menu==Menu.BAG
-	collection_button.text = "Kitaplar ve mücevherler"
+	inventory_view.visible = menu==Menu.BAG
 	game.player.buffered = 0
 	game.player.wait_release = Input.is_action_pressed("attack")
 	get_tree().paused = menu!=Menu.CLOSED and not game.coop.active
@@ -379,20 +353,17 @@ func set_menu(next: int):
 		victory_restart.text = "Odadan Ayrıl"
 		menu_button.text = "Odadan Ayrıl"
 	start_button.visible = menu==Menu.SELECT
-	close_button.visible = menu in [Menu.BAG,Menu.TALK]
-	close_button.text = "Kapat  [Esc]" if menu==Menu.TALK else "Kapat  [Tab]"
+	close_button.visible = menu==Menu.TALK
+	close_button.text = "Kapat  [Esc]"
 	talk_button.hide()
 	for row in responses:
 		row.hide()
-	for b in armor+parts:
-		b.visible = menu==Menu.BAG
 	if menu==Menu.BAG:
 		game.quests.note = ""
+		inventory_view.open()
 	menu_button.visible = menu==Menu.PAUSE
 	enter_button.hide()
 	loot_button.hide()
-	for i in 4:
-		slots[i].visible = menu==Menu.BAG
 	for i in 3:
 		upgrades[i].visible = menu==Menu.LEVEL and i<game.stats.options.size()
 		if upgrades[i].visible:
@@ -411,9 +382,6 @@ func draw_menu():
 	draw_rect(Rect2(0,0,480,270),Color("041019cd"))
 	if menu==Menu.TALK:
 		draw_talk()
-		return
-	if menu==Menu.BAG:
-		draw_bag()
 		return
 	if menu==Menu.LEVEL:
 		draw_level()
@@ -537,97 +505,6 @@ func draw_talk():
 		words(Vector2(0,161),hint,10,WHITE,480)
 	words(Vector2(0,220),q.note,10,GOLD,480)
 
-func draw_collection():
-	var q = game.quests
-	panel(Rect2(6,6,468,258),GOLD)
-	words(Vector2(16,26),"KADİM KİTAPLAR   %d / 8" % q.books.count(true),12,GOLD)
-	words(Vector2(277,25),"Her sandıkta farklı bir kitap",10,WHITE)
-	for i in 8:
-		var at := Vector2(16+113*(i%4),35+42*floori(i/4.0))
-		var tone := Relic.color(i)
-		var has_book: bool = q.books[i]
-		panel(Rect2(at,Vector2(108,38)),tone if has_book else Color("465b61"))
-		draw_texture_rect(Relic.icon(i),Rect2(at+Vector2(3,3),Vector2(30,30)),false,Color.WHITE if has_book else Color(0.8,0.83,0.9,0.65))
-		words(at+Vector2(34,16),Relic.BOOKS[i],10,WHITE)
-		words(at+Vector2(34,29),"Bulundu" if has_book else "Eksik",9,tone.lightened(0.48) if has_book else Color("8ba1a3"))
-	words(Vector2(16,134),"NADİR MÜCEVHERLER",11,GOLD)
-	words(Vector2(276,134),"Her avda toplam %4 şans",10,WHITE)
-	for i in 4:
-		var at := Vector2(16+113*i,142)
-		panel(Rect2(at,Vector2(108,38)),Relic.color(8+i).lightened(0.2))
-		draw_texture_rect(Relic.icon(i+8),Rect2(at+Vector2(1,3),Vector2(32,32)),false)
-		words(at+Vector2(32,16),Relic.GEMS[i],9,WHITE)
-		words(at+Vector2(32,30),"× %d" % q.gems[i],11,GOLD)
-	words(Vector2(16,196),"GÖREVLER   %d / 12" % (q.stage[1]+q.stage[2]+q.stage[3]+q.stage[4]),10,GOLD)
-	for i in range(1,5):
-		var text: String = q.SHORT[i]+"   %d/3" % q.stage[i]
-		if q.active[i]:
-			text += "  ◆" if q.pinned==i else "  •"
-		words(Vector2(16+(i-1)*113,216),text,11,q.COLORS[i])
-	words(Vector2(309,247),"J   Takibi değiştir",9,WHITE)
-
-func draw_bag():
-	if collection:
-		draw_collection()
-		return
-	var h = game.player
-	var s = game.stats
-	var q = game.quests
-	panel(Rect2(6,6,468,258),GOLD)
-	words(Vector2(14,29),"ÇANTA",12,GOLD)
-	words(Vector2(151,29),NAMES[h.role]+"   •   Lv. "+str(s.level),13,ACCENTS[h.role],170)
-	words(Vector2(328,29),"%d / %d XP" % [s.xp,s.needed],11,Color("83f3c1"))
-	for i in 4:
-		var rect: Rect2 = slots[i].get_rect()
-		var at := rect.position
-		var color: Color = WHITE if s.bag[i]>0 else Color("84a19e")
-		panel(rect,GOLD if slots[i].is_hovered() else Color("45655c"))
-		draw_texture_rect(s.icon(i),Rect2(at+Vector2(5,6),Vector2(16,16)),false,color)
-		words(at+Vector2(25,12),s.ITEMS[i],10,color)
-		words(at+Vector2(25,23),s.INFO[i],8,Color("98cdb7"))
-		words(at+Vector2(110,17),"×"+str(s.bag[i]),10,GOLD)
-		var piece: int = q.worn[i]
-		var r: Rect2 = parts[i].get_rect()
-		words(r.position+Vector2(-5,-3),q.SLOTS[i],9,WHITE,43)
-		panel(r,GOLD if parts[i].is_hovered() or piece>=0 else Color("45655c"))
-		if piece>=0:
-			draw_texture_rect(q.icon(piece),r.grow(-5),false)
-		else:
-			words(r.position+Vector2(0,20),"—",11,Color("587073"),33)
-	draw_circle(Vector2(238,96),36,Color(ACCENTS[h.role],0.12))
-	draw_texture_rect(portraits[h.role],Rect2(206,56,64,78),false)
-	var dmg: float = h.scaled_damage(h.basic_damage())
-	var val := "%.2f × 2" % (dmg*0.52) if h.rank("twin") else "%.2f" % dmg
-	var stats := ["Can   %s / %d" % [String.num(h.hp,1),h.max_health],"Hasar   "+val,"Hız   %d    Sav.  %d" % [roundi(93*h.speed_factor()),q.defense()]]
-	if h.archer:
-		stats.append("Taret   %.1f  •  %.2f sn" % [h.scaled_damage(15+0.5*h.rank("bolt")),0.74/(1+0.03*h.rank("gears"))])
-	for key in s.ranks:
-		stats.append(s.CARDS[key][0]+"   ×"+str(s.rank(key)))
-	for i in stats.size():
-		words(Vector2(328,44+11*i),stats[i],9,WHITE if i<3 else Color("8be2ca"))
-	for i in 5:
-		var r: Rect2 = armor[i].get_rect()
-		var worn: bool = q.worn.has(i)
-		panel(r,GOLD if armor[i].is_hovered() or worn else Color("415c61"))
-		if q.owned[i]:
-			draw_texture_rect(q.icon(i),Rect2(r.position+Vector2(6,5),Vector2(15,13)),false)
-			words(r.position+Vector2(23,15),"Takılı" if worn else "Kuşan",9,GOLD)
-			words(r.position+Vector2(0,28),q.title(i,h.role),9,WHITE,88)
-			words(r.position+Vector2(0,39),q.BONUS[i],8,Color("7ce8c7"),88)
-		else:
-			words(r.position+Vector2(0,18),["Bora","Lale","Saye","Bilge","Bora"][i],10,Color("84a19e"),88)
-			words(r.position+Vector2(0,32),"Görev ödülü",9,Color("638087"),88)
-	if q.note!="":
-		words(Vector2(0,175),q.note,10,GOLD,480)
-	else:
-		for i in 8:
-			draw_texture_rect(Relic.icon(i),Rect2(12+i*18,162,16,16),false,Color.WHITE if q.books[i] else Color(1,1,1,0.29))
-		for i in 4:
-			draw_texture_rect(Relic.icon(i+8),Rect2(164+i*39,162,16,16),false)
-			words(Vector2(180+i*39,175),str(q.gems[i]),9,WHITE)
-		if q.finished:
-			words(Vector2(328,175),"Üstün güç +%15",10,GOLD)
-
 func draw_level():
 	var s = game.stats
 	panel(Rect2(19,38,442,189),GOLD)
@@ -731,6 +608,9 @@ func draw_map():
 
 func _draw():
 	var hero = game.player
+	if menu==Menu.BAG:
+		portrait.hide()
+		return
 	if menu==Menu.SELECT:
 		portrait.hide()
 		draw_menu()

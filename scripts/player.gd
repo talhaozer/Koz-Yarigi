@@ -148,6 +148,12 @@ func basic_damage() -> float:
 func melee_range() -> float:
 	return REACH[slot]+(1.0*rank("reach") if reaper else 0)
 
+func life_per_hit() -> float:
+	return LIFESTEAL+0.5*rank("drain") if reaper else 0.0
+
+func wave_delay() -> float:
+	return maxf(0.8,5.0*pow(0.98,rank("haste")))
+
 func action_delay() -> float:
 	if archer:
 		return maxf(0.21,DELAY[slot]/(1+rank("draw")*0.02))
@@ -287,7 +293,7 @@ func skill_e():
 		if is_instance_valid(active_orb):
 			active_orb.triggered = true
 		elif orb_cd<=0:
-			orb_cd = maxf(0.8,5.0*pow(0.98,rank("haste")))
+			orb_cd = wave_delay()
 			launch_orb.emit(global_position,mouse_heading())
 	elif slot==1 and spin_cd<=0:
 		if motion and motion.is_valid():
@@ -582,7 +588,7 @@ func scythe_hit(target,amount: float,dir: Vector2,ultimate: bool=false):
 		drain_hit()
 
 func drain_hit():
-	var gained := heal(LIFESTEAL+0.5*rank("drain"))
+	var gained := heal(life_per_hit())
 	if gained>0:
 		game.burst(global_position,Color("65ffa1"),6)
 
