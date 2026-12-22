@@ -6,6 +6,8 @@ var game
 var kind := 0
 var dark := false
 var fighters := []
+var family := 0
+var generation := 0
 var engaged := false
 var cooldown := 0.0
 var strike_grace := 0.0
@@ -18,15 +20,19 @@ func _ready():
 	zone.radius = 128
 	collider.shape = zone
 	add_child(collider)
+	family = game.coop.register_camp(self)
 	body_entered.connect(entered)
 	populate()
 
 func populate():
+	generation += 1
 	engaged = false
 	var count: int = [4,1,1,3,1][kind]
 	for i in count:
 		var foe = Enemy.instantiate()
 		foe.camp = self
+		foe.net_id = generation*1000+family*10+i
+		game.coop.foes[foe.net_id] = foe
 		foe.player = game.player
 		foe.small = i>0
 		foe.home = global_position
@@ -38,7 +44,7 @@ func populate():
 		game.actors.add_child(foe)
 
 func entered(body):
-	if body==game.player and not body.hidden_from_enemies() and cooldown<=0:
+	if multiplayer.is_server() and body==game.player and not body.hidden_from_enemies() and cooldown<=0:
 		engaged = true
 
 func alert():
@@ -47,13 +53,15 @@ func alert():
 
 func lost(foe):
 	fighters.erase(foe)
-	if dark:
-		if game.quests.rng.randf()<0.18:
-			game.drop_relic(game.quests.rng.randi_range(8,11),foe.position)
-		if game.quests.rng.randf()<0.3:
-			game.drop_relic(game.quests.missing_book(),foe.position+Vector2(8,0))
-	else:
-		game.drop_relic(game.quests.roll_gem(),foe.position)
+	game.coop.foes.erase(foe.net_id)
+	if multiplayer.is_server():
+		if dark:
+			if game.quests.rng.randf()<0.18:
+				game.reward_relic(game.quests.rng.randi_range(8,11),foe.position)
+			if game.quests.rng.randf()<0.3:
+				game.reward_relic(game.quests.missing_book(),foe.position+Vector2(8,0))
+		else:
+			game.reward_relic(game.quests.roll_gem(),foe.position)
 	if fighters.is_empty():
 		engaged = false
 		cooldown = RESPAWN if kind!=4 and not dark else 0.0
@@ -69,13 +77,29 @@ func _physics_process(delta):
 		return
 	if game.ended or game.locked or (kind==4 and game.quests.slain):
 		return
+	if not multiplayer.is_server():
+		if cooldown>0:
+			cooldown = maxf(0,cooldown-delta)
+			queue_redraw()
+		return
 	if cooldown>0:
 		cooldown = maxf(0,cooldown-delta)
 		if cooldown<=0:
 			populate()
+			if game.coop.active:
+				game.coop.repopulate.rpc(game.coop.zone,family)
 		queue_redraw()
 		return
 	strike_grace = maxf(0,strike_grace-delta)
+	if game.coop.active:
+		var focus = game.coop.nearest(global_position)
+		if focus!=null:
+			var gap := global_position.distance_to(focus.position)
+			if gap<=128:
+				engaged = true
+			elif gap>LEASH and strike_grace<=0:
+				engaged = false
+		return
 	if game.player.hidden_from_enemies():
 		return
 	if overlaps_body(game.player):

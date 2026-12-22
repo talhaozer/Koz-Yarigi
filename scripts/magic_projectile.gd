@@ -13,6 +13,7 @@ var blast_damage := float(BLAST_DAMAGE)
 var blast_radius := float(BLAST_RADIUS)
 var direction := Vector2.RIGHT
 var distance := 0.0
+var visual_only := false
 var charged := false
 var triggered := false
 var exploded := false
@@ -93,7 +94,8 @@ func _physics_process(delta):
 		for hit in hits:
 			var target = hit.collider
 			if target.has_method("take_damage"):
-				target.take_damage(power,direction)
+				if not visual_only:
+					target.take_damage(power,direction)
 			elif target.get_child_count()>0 and target.get_child(0) is CollisionShape2D and leaving_wall(target):
 				continue
 			expire()
@@ -116,6 +118,9 @@ func expire():
 		queue_free()
 
 func explode():
+	if visual_only:
+		queue_free()
+		return
 	exploded = true
 	var area := CircleShape2D.new()
 	area.radius = blast_radius

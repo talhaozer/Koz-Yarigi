@@ -27,6 +27,8 @@ const DELAY = [0.32,0.72,0.52,0.34]
 const Ranger = preload("res://scripts/ranger_art.gd")
 const DRAW_TIME = 1.2
 var game
+var remote_aim := Vector2.DOWN
+var remote_range := 80.0
 const Reaper = preload("res://scripts/reaper_art.gd")
 const SHADOW_TIME = 3.5
 const SHADOW_COOLDOWN = 11.0
@@ -201,6 +203,8 @@ func update_fire():
 	blade.modulate = Color("ffb05a") if on else Color.WHITE
 
 func mouse_heading() -> Vector2:
+	if not is_multiplayer_authority():
+		return remote_aim
 	var heading := global_position.direction_to(get_global_mouse_position())
 	return facing if heading==Vector2.ZERO else heading
 
@@ -221,6 +225,8 @@ func draw_bow(progress: float,loaded: bool=true):
 		sparks.emitting = hot
 
 func loose_arrow():
+	if not is_multiplayer_authority():
+		return
 	facing = mouse_heading()
 	pivot.rotation = facing.angle()
 	var power := 25+80*tension+0.5*rank("shaft") if charging else basic_damage()
@@ -268,7 +274,7 @@ func end_ultimate():
 	casting = false
 	pivot.z_index = 0
 	recoil = Vector2.ZERO
-	wait_release = Input.is_action_pressed("attack")
+	wait_release = is_multiplayer_authority() and Input.is_action_pressed("attack")
 	finish()
 	refresh_pose()
 
@@ -289,6 +295,8 @@ func skill_e():
 		end_cut()
 		struck.clear()
 		trail.clear()
+		if is_multiplayer_authority():
+			game.coop.cue("spin",position,mouse_heading())
 		game.sound.play("spin")
 		spin_cd = 5.0
 		spinning = true
@@ -308,6 +316,7 @@ func skill_e():
 		motion.tween_callback(finish)
 	elif slot==0 and flame_cd<=0:
 		flame_cd = 5.0
+		game.coop.cue("ignite",position,facing)
 		game.sound.play("ignite")
 		flame_time = 3.0+0.1*rank("fire")
 		update_fire()
@@ -325,6 +334,7 @@ func skill_q():
 	if reaper:
 		if shadow_cd<=0:
 			shadow_cd = SHADOW_COOLDOWN
+			game.coop.cue("veil",position,facing)
 			game.sound.play("veil")
 			shadow_time = SHADOW_TIME+0.1*rank("veil")
 			modulate.a = 0.35
@@ -341,6 +351,7 @@ func skill_q():
 	elif not mage and slot==0 and dash_cd<=0:
 		game.sound.play("dash")
 		dash_dir = mouse_heading()
+		game.coop.cue("dash",position,dash_dir)
 		dash_cd = 2.5
 		dash_mask = collision_mask
 		set_collision_mask_value(3,false)
@@ -383,6 +394,8 @@ func afterimage(hot: bool=false):
 	tw.tween_callback(ghost.queue_free)
 
 func _unhandled_input(event):
+	if not is_multiplayer_authority() or game.hud.menu!=game.Hud.Menu.CLOSED:
+		return
 	if casting or hp<=0 or game.locked or game.won or game.ended:
 		return
 	if event.is_action_pressed("skill_r"):
@@ -399,6 +412,9 @@ func _unhandled_input(event):
 		buffered = 0.13
 
 func _physics_process(delta):
+	if not is_multiplayer_authority() or hp<=0:
+		return
+	var can_input: bool = game.hud.menu==game.Hud.Menu.CLOSED and not game.locked
 	shadow_cd = maxf(0,shadow_cd-delta)
 	if shadow_time>0:
 		shadow_time -= delta
@@ -419,7 +435,7 @@ func _physics_process(delta):
 	buffered = maxf(0,buffered-delta)
 	cooldown = maxf(0,cooldown-delta)
 	body.modulate.a = 0.32 if immunity>0 and int(immunity*16)%2==1 else 1.0
-	var axis := Input.get_vector("move_left","move_right","move_up","move_down")
+	var axis := Input.get_vector("move_left","move_right","move_up","move_down") if can_input else Vector2.ZERO
 	if casting:
 		if slot==1:
 			velocity = axis*93.0*speed_multiplier+recoil
@@ -443,7 +459,7 @@ func _physics_process(delta):
 			facing = axis
 		if get_viewport().gui_get_hovered_control() is Button and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
 			wait_release = true
-		if not wait_release and cooldown <= 0 and (buffered>0 or Input.is_action_pressed("attack")):
+		if can_input and not wait_release and cooldown <= 0 and (buffered>0 or Input.is_action_pressed("attack")):
 			attack()
 		else:
 			pivot.rotation = mouse_heading().angle() if archer else facing.angle()-0.55
@@ -510,6 +526,8 @@ func release_spell():
 
 func attack():
 	facing = mouse_heading()
+	if is_multiplayer_authority():
+		game.coop.cue("basic",position,facing)
 	buffered = 0
 	swing = true
 	pivot.z_index = 1
@@ -560,10 +578,13 @@ func scythe_hit(target,amount: float,dir: Vector2,ultimate: bool=false):
 		game.ultimate_hit(target,amount,dir)
 	else:
 		target.take_damage(amount,dir)
-	if target.health<before:
-		var gained := heal(LIFESTEAL+0.5*rank("drain"))
-		if gained>0:
-			game.burst(global_position,Color("65ffa1"),6)
+	if not game.coop.active and target.health<before:
+		drain_hit()
+
+func drain_hit():
+	var gained := heal(LIFESTEAL+0.5*rank("drain"))
+	if gained>0:
+		game.burst(global_position,Color("65ffa1"),6)
 
 func sweep(progress: float):
 	var span := TAU if spinning else deg_to_rad(ARC[slot])
@@ -572,13 +593,13 @@ func sweep(progress: float):
 		facing = Vector2.from_angle(angle)
 		refresh_pose()
 	pivot.rotation = angle
-	hitbox.monitoring = true
-	collider.disabled = false
+	hitbox.monitoring = is_multiplayer_authority()
+	collider.disabled = not is_multiplayer_authority()
 	var radius: float = 62.0+1.0*rank("reach") if spinning else melee_range()
 	# Split large physics steps so each swept slice remains convex.
 	var parts := maxi(1,ceili(absf(angle-previous)/0.3))
 	var start := previous
-	for j in parts:
+	for j in (parts if is_multiplayer_authority() else 0):
 		var end := lerpf(start,angle,float(j+1)/parts)
 		var points := PackedVector2Array([Vector2.ZERO])
 		for k in 6:
@@ -635,6 +656,9 @@ func finish():
 	queue_redraw()
 
 func damage(amount: int,dir: Vector2):
+	if not is_multiplayer_authority():
+		game.coop.hurt_partner(amount,dir)
+		return
 	if immunity>0 or hp<=0 or (casting and slot==0):
 		return
 	hp = maxf(0,hp-maxi(1,amount-game.quests.defense()))

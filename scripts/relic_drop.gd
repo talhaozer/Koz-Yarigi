@@ -32,7 +32,7 @@ func _physics_process(delta):
 	aura.position = sprite.position
 	aura.modulate.a = 0.75+0.23*cos(age*6)
 	queue_redraw()
-	if age<0.95 or game.locked or game.in_arena:
+	if game.player.hp<=0 or age<0.95 or game.locked or game.in_arena:
 		return
 	var goal: Vector2 = game.player.global_position
 	if global_position.distance_to(goal)<48:

@@ -3,6 +3,7 @@ const Art = preload("res://scripts/art.gd")
 const Ranger = preload("res://scripts/ranger_art.gd")
 const LIFE = 11.0
 const REACH = 176.0
+var visual_only := false
 var game
 var life := LIFE
 var cooldown := 0.34
@@ -51,7 +52,8 @@ func _physics_process(delta):
 		arm.rotation = rotate_toward(arm.rotation,a,delta*8.0)
 		if cooldown<=0 and absf(angle_difference(arm.rotation,a))<0.04:
 			game.sound.play("turret")
-			game.arrow(arm.global_position,Vector2.from_angle(a),game.player.DAMAGE[0]+0.5*game.stats.rank("bolt"))
+			if not visual_only:
+				game.arrow(arm.global_position,Vector2.from_angle(a),game.player.DAMAGE[0]+0.5*game.stats.rank("bolt"))
 			cooldown = 0.74/(1+0.03*game.stats.rank("gears"))
 			game.burst(arm.global_position,Color("97ffe1"),4)
 	var tension := 1.0-clampf(cooldown/0.5,0,1)

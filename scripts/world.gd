@@ -3,6 +3,7 @@ extends Node2D
 const Arrow = preload("res://scripts/arrow.gd")
 const Turret = preload("res://scripts/turret.gd")
 const Ultimate = preload("res://scripts/ultimate.gd")
+var coop = preload("res://scripts/coop.gd").new()
 var turret
 var ultimate
 var dealing_ultimate := false
@@ -64,6 +65,8 @@ var home_actors: Node2D
 var home_effects: Node2D
 
 func _ready():
+	coop.name = "Coop"
+	add_child(coop)
 	sound.name = "SoundManager"
 	add_child(sound)
 	night.color = Night.FOREST
@@ -127,7 +130,7 @@ func _ready():
 		begin(previous)
 	else:
 		hud.set_menu(Hud.Menu.SELECT)
-		print("Köz Yarığı v11 • Karanlık Mahzen • karakter seçimi hazır")
+		print("Köz Yarığı v13 • Karanlık Mahzen • karakter seçimi hazır")
 
 func begin(index: int):
 	if started:
@@ -166,7 +169,7 @@ func next_loot() -> int:
 	return loot.pop_back()
 
 func near_npc():
-	if not started or depths or in_arena or ended or locked or player.casting or player.charging:
+	if player.hp<=0 or not started or depths or in_arena or ended or locked or player.casting or player.charging:
 		return null
 	for npc in villagers:
 		if player.position.distance_to(npc.position)<47:
@@ -184,9 +187,24 @@ func drop_relic(id: int,at: Vector2):
 		item.process_mode = Node.PROCESS_MODE_PAUSABLE
 	effects.add_child(item)
 
+func reward_relic(id: int,at: Vector2):
+	if coop.active:
+		if id>=0:
+			coop.share_drop(1,id,at)
+	else:
+		drop_relic(id,at)
+
 func scatter(amount: int,at: Vector2):
+	if coop.active:
+		coop.share_drop(0,amount,at)
+	else:
+		spawn_xp(amount,at)
+
+func spawn_xp(amount: int,at: Vector2,seed_value: int=-1):
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_value
 	var count := clampi(ceili(amount/18.0),3,9)
-	var phase := randf()*TAU
+	var phase := (rng.randf() if coop.active else randf())*TAU
 	for i in count:
 		var orb = Orb.instantiate()
 		orb.game = self
@@ -195,11 +213,11 @@ func scatter(amount: int,at: Vector2):
 			orb.process_mode = Node.PROCESS_MODE_PAUSABLE
 		orb.value = floori(float(amount)/count)+int(i<amount%count)
 		orb.position = at
-		orb.impulse = Vector2.from_angle(phase+TAU*i/count)*randf_range(92,190)
+		orb.impulse = Vector2.from_angle(phase+TAU*i/count)*(rng.randf_range(92,190) if coop.active else randf_range(92,190))
 		effects.add_child(orb)
 
 func nearest_chest():
-	if in_arena or locked or ended or not started:
+	if player.hp<=0 or in_arena or locked or ended or not started:
 		return null
 	for chest in (crypt_chests if depths else chests):
 		if not chest.opened and player.position.distance_to(chest.position)<38:
@@ -207,6 +225,8 @@ func nearest_chest():
 	return null
 
 func interact():
+	if player.hp<=0 or hud.menu!=Hud.Menu.CLOSED:
+		return
 	var chest = nearest_chest()
 	if chest:
 		chest.open()
@@ -229,7 +249,7 @@ func gain_xp(amount: int,at: Vector2):
 		show_upgrade.call_deferred()
 
 func show_upgrade():
-	if stats.pending<=0 or ended or locked or won or hud.menu==Hud.Menu.LEVEL:
+	if player.hp<=0 or stats.pending<=0 or ended or locked or won or hud.menu==Hud.Menu.LEVEL:
 		return
 	stats.offer(player.role)
 	sound.play("level")
@@ -252,6 +272,7 @@ func consume(i: int):
 	hud.queue_redraw()
 
 func arrow(at: Vector2,dir: Vector2,amount: float,heat: float=0.0,nova: bool=false,touched: Dictionary={}):
+	coop.cue("nova" if nova else "arrow",at,dir,heat)
 	var shot := Arrow.new()
 	shot.game = self
 	shot.position = effects.to_local(at)
@@ -263,6 +284,7 @@ func arrow(at: Vector2,dir: Vector2,amount: float,heat: float=0.0,nova: bool=fal
 	effects.add_child(shot)
 
 func place_turret():
+	coop.cue("turret",player.position,Vector2.ZERO)
 	if is_instance_valid(turret):
 		turret.queue_free()
 	turret = Turret.new()
@@ -271,6 +293,7 @@ func place_turret():
 	effects.add_child(turret)
 
 func start_ultimate(kind: int):
+	coop.cue("ultimate",player.position,player.mouse_heading(),player.position.distance_to(player.get_global_mouse_position()))
 	ultimate = Ultimate.new()
 	ultimate.game = self
 	ultimate.hero = player
@@ -289,6 +312,7 @@ func ultimate_hit(foe,amount: float,dir: Vector2):
 	dealing_ultimate = false
 
 func launch_orb(at: Vector2,direction: Vector2):
+	coop.cue("orb",at,direction)
 	var orb = Spell.instantiate()
 	orb.charged = true
 	orb.blast_radius += 2*stats.rank("wave")
@@ -300,8 +324,12 @@ func launch_orb(at: Vector2,direction: Vector2):
 	effects.add_child(orb)
 
 func blast(at: Vector2,radius: float):
-	sound.play("blast")
 	player.active_orb = null
+	coop.cue("blast",at,Vector2.ZERO,radius)
+	blast_effect(at,radius)
+
+func blast_effect(at: Vector2,radius: float):
+	sound.play("blast")
 	shake = 6.0
 	var ring := Flash.new()
 	ring.radius = radius
@@ -311,6 +339,7 @@ func blast(at: Vector2,radius: float):
 	burst(at,Color("fff1cb"),18)
 
 func shoot(at: Vector2,direction: Vector2):
+	coop.cue("staff",at,direction)
 	sound.play("staff")
 	var bolt = Spell.instantiate()
 	bolt.power = player.basic_damage()
@@ -337,11 +366,16 @@ func on_healed(at: Vector2,amount: float):
 func on_hit(at: Vector2,amount: float,dead: bool,tint: Color):
 	# Scale ultimate refunds by damage so a sustained beam cannot immediately recast.
 	var gain := amount*0.02 if dealing_ultimate else 10.0
-	player.energy = minf(100.0,player.energy+gain)
+	if coop.local_credit:
+		player.energy = minf(100.0,player.energy+gain)
 	sound.play("death" if dead else "hit")
 	if dead:
 		kills += 1
-		if not player.reaper and randf()<DROP_CHANCE:
+		if coop.active:
+			var attacker = player if coop.local_credit else coop.partner
+			if multiplayer.is_server() and not attacker.reaper and randf()<DROP_CHANCE:
+				coop.share_drop(2,0,at)
+		elif not player.reaper and randf()<DROP_CHANCE:
 			drop_heart(at)
 	shake = maxf(shake,3.6 if dead else (1.15 if amount==8 else 2.2))
 	burst(at,tint,18 if dead else 9)
@@ -387,6 +421,12 @@ func popup(at: Vector2,value: String,tint: Color):
 	return label
 
 func game_over():
+	if coop.active:
+		coop.down()
+	else:
+		finish_game()
+
+func finish_game():
 	sound.stop_loops()
 	ended = true
 	camera.offset = Vector2.ZERO
@@ -402,21 +442,29 @@ func _unhandled_input(event):
 		restart()
 
 func restart():
+	if coop.active:
+		NetworkManager.leave()
+		return
 	if not locked and (ended or won or get_tree().paused):
 		get_tree().set_meta("retry_role",player.role)
 		reset_world()
 
 func reset_world():
+	if coop.active:
+		NetworkManager.leave()
+		return
 	locked = true
 	get_tree().paused = false
 	get_tree().reload_current_scene.call_deferred()
 
 func can_enter() -> bool:
-	return started and stats.pending==0 and not (locked or ended or in_arena or player.casting or get_tree().paused) and ((not depths and gate.overlaps_body(player)) or portal().overlaps_body(player))
+	return player.hp>0 and started and stats.pending==0 and not (locked or ended or in_arena or player.casting or get_tree().paused) and ((not depths and gate.overlaps_body(player)) or portal().overlaps_body(player))
 
 func enter_arena():
 	if can_enter():
-		if portal().overlaps_body(player):
+		if coop.active:
+			coop.travel(0 if depths else (1 if portal().overlaps_body(player) else 2))
+		elif portal().overlaps_body(player):
 			transition(false,true)
 		else:
 			transition(true)
@@ -429,7 +477,10 @@ func entry() -> Area2D:
 
 func leave_arena():
 	if won and not locked:
-		transition(false)
+		if coop.active:
+			coop.travel(0)
+		else:
+			transition(false)
 
 func transition(to_boss: bool,passage: bool=false):
 	locked = true
@@ -448,7 +499,7 @@ func transition(to_boss: bool,passage: bool=false):
 		tw.tween_callback(change_room.bind(to_boss))
 	tw.tween_interval(0.06)
 	tw.tween_property(curtain,"modulate:a",0.0,0.4).set_trans(Tween.TRANS_SINE)
-	tw.tween_callback(unlock)
+	tw.tween_callback(coop.room_ready if coop.active else unlock)
 
 func atmosphere():
 	night.color = Color.WHITE if in_arena else (Night.DEPTHS if depths else Night.FOREST)
@@ -510,6 +561,8 @@ func switch_crypt():
 	actors.show()
 	effects.show()
 	player.reparent(actors)
+	if coop.active:
+		coop.partner.reparent(actors)
 	player.position = Crypt.SPAWN if depths else Jungle.CRYPT+Vector2(0,59)
 	player.refresh_pose()
 	focus_point = player.position
@@ -548,6 +601,8 @@ func change_room(to_boss: bool):
 			node.process_mode = Node.PROCESS_MODE_DISABLED
 			add_child(node)
 		player.reparent(actors)
+		if coop.active:
+			coop.partner.reparent(actors)
 		player.position = Vector2(240,218)
 		boss = Dragon.instantiate()
 		boss.position = Vector2(240,77)
@@ -558,6 +613,8 @@ func change_room(to_boss: bool):
 		actors.add_child(boss)
 	else:
 		player.reparent(home_actors)
+		if coop.active:
+			coop.partner.reparent(home_actors)
 		# Uncollected dragon XP follows the exit, without granting XP in the victory menu.
 		for item in effects.get_children():
 			if item is RelicDrop:
@@ -597,6 +654,8 @@ func unlock():
 	locked = false
 
 func dragon_shock(at: Vector2,force: float):
+	if coop.active and multiplayer.is_server():
+		coop.boss_fx.rpc(coop.zone,at,force)
 	shake = maxf(shake,force)
 	burst(at,Color("ff7632"),24)
 
@@ -604,8 +663,12 @@ func dragon_hit(at: Vector2,amount: float):
 	on_hit(at,amount,false,Color("ff9046"))
 
 func dragon_down(at: Vector2):
+	if coop.active:
+		hud.close_menu()
+		coop.cancel_remote()
 	quests.dragons += 1
-	drop_relic(quests.roll_gem(),at)
+	if not coop.active or multiplayer.is_server():
+		reward_relic(quests.roll_gem(),at)
 	scatter(200,at)
 	sound.stop_loops()
 	sound.play("death")

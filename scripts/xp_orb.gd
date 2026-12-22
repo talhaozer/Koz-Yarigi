@@ -33,7 +33,7 @@ func _physics_process(delta):
 		else:
 			impulse *= -0.6
 		impulse *= exp(-5*delta)
-	elif not game.in_arena and age>=0.34+delay and (dist<85 or speed>0):
+	elif game.player.hp>0 and not game.in_arena and age>=0.34+delay and (dist<85 or speed>0):
 		speed = minf(365,speed+delta*740)
 		global_position = global_position.move_toward(goal,delta*speed)
 		if global_position.distance_to(goal)<9:

@@ -3,6 +3,8 @@ const Art = preload("res://scripts/art.gd")
 const Beasts = preload("res://scripts/beasts.gd")
 const Land = preload("res://scripts/jungle.gd")
 signal hit(at: Vector2,amount: float,dead: bool,tint: Color)
+var net_id := 0
+var goal := Vector2.ZERO
 var player
 var camp
 var home: Vector2
@@ -24,6 +26,7 @@ var tint: Color
 @onready var body: Sprite2D = $Sprite2D
 
 func _ready():
+	goal = position
 	kind = camp.kind
 	tint = Land.HUES[kind]
 	max_health = ([32,0,0,48] if small else [105,295,325,144,510])[kind]
@@ -64,17 +67,25 @@ func _ready():
 	body.material = mat
 
 func _physics_process(delta):
-	if health<=0 or player.hp<=0 or camp.game.locked:
+	if health<=0 or camp.game.locked or (not camp.game.coop.active and player.hp<=0):
 		return
 	age += delta
 	flash = maxf(0,flash-delta)
 	recovery = maxf(0,recovery-delta)
 	body.material.set_shader_parameter("flash",float(flash>0))
-	var hidden: bool = player.hidden_from_enemies()
+	if not multiplayer.is_server():
+		velocity = (goal-position)*22
+		position = position.lerp(goal,1-exp(-22*delta))
+		animate_body()
+		return
+	var focus = camp.game.coop.nearest(position) if camp.game.coop.active else player
+	if focus!=null:
+		player = focus
+	var hidden: bool = focus==null or player.hidden_from_enemies()
 	var chase: bool = camp.engaged and not hidden
-	var goal: Vector2 = player.position if chase else home
-	var dir := position.direction_to(goal)
-	var dist := position.distance_to(goal)
+	var destination: Vector2 = player.position if chase else home
+	var dir := position.direction_to(destination)
+	var dist := position.distance_to(destination)
 	var reach := radius+(18 if kind==4 else 0)+(9 if small else 15)
 	velocity = Vector2.ZERO
 	if not chase:
@@ -106,17 +117,26 @@ func _physics_process(delta):
 		velocity = knock
 	knock = knock.move_toward(Vector2.ZERO,delta*800)
 	move_and_slide()
+	animate_body()
+
+func animate_body():
 	var bounce := sin(age*(12 if velocity.length()>1 else 4))
 	body.position.y = -radius*0.53+bounce*(3 if kind==0 else 1.3)
 	body.scale = Vector2(1.08,0.91)*size_factor if windup>0 else Vector2(1,1+bounce*0.035)*size_factor
 	queue_redraw()
 
 func take_damage(amount: float,dir: Vector2,push: float=-1):
-	if health<=0 or player.hp<=0:
+	if health<=0 or camp.game.player.hp<=0:
 		return
-	camp.alert()
+	if camp.game.coop.active:
+		camp.game.coop.hit(self,amount,dir,push)
+		return
 	amount = player.scaled_damage(amount)
-	health = maxf(0,snappedf(health-amount,0.001))
+	apply_hit(amount,maxf(0,snappedf(health-amount,0.001)),dir,push)
+
+func apply_hit(amount: float,hp: float,dir: Vector2,push: float):
+	camp.alert()
+	health = hp
 	flash = 0.1
 	body.material.set_shader_parameter("flash",1.0)
 	knock = dir*(push if push>=0 else (226 if amount>=30 else 119))/size_factor

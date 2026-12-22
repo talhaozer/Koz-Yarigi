@@ -7,6 +7,8 @@ signal struck(at: Vector2,amount: float)
 signal defeated(at: Vector2)
 signal shock(at: Vector2,intensity: float)
 signal announced(index: int)
+var game
+var goal := Vector2.ZERO
 var player
 var max_health := 1000
 var health := 1000.0
@@ -30,6 +32,8 @@ var hit_claw := false
 @onready var bar: ProgressBar = $Health
 
 func _ready():
+	game = player.game
+	goal = position
 	for sign_x in [-1,1]:
 		var wing := DrakeArt.part(rig,DrakeArt.WING,"drake_wing",Vector2(0,-9),sign_x<0)
 		wing.offset = Vector2(12*sign_x,-6)
@@ -67,10 +71,16 @@ func update_health():
 	$Health/Count.text = "KÖZ KANAT  %d" % ceili(health)
 
 func take_damage(amount: float,_dir: Vector2,_push: float=-1.0):
-	if health<=0 or player.hp<=0:
+	if health<=0 or game.player.hp<=0:
+		return
+	if game.coop.active:
+		game.coop.hit(self,amount,_dir,_push)
 		return
 	amount = player.scaled_damage(amount)
-	health = maxf(0,snappedf(health-amount,0.001))
+	apply_hit(amount,maxf(0,snappedf(health-amount,0.001)),_dir,_push)
+
+func apply_hit(amount: float,hp: float,_dir: Vector2,_push: float):
+	health = hp
 	update_health()
 	flash = 0.10
 	rig.modulate = Color(4,4,4)
@@ -89,15 +99,51 @@ func take_damage(amount: float,_dir: Vector2,_push: float=-1.0):
 		tw.parallel().tween_property(rig,"modulate:a",0.0,0.38)
 		tw.tween_callback(queue_free)
 
+func snapshot() -> Array:
+	return [position,health,phase,step,elapsed,clock,heading,landing,targets,fireball.visible,
+		fireball.global_position,fire_dir,player.get_multiplayer_authority()]
+
+func mirror(row: Array,include_health: bool):
+	goal = row[0]
+	if include_health:
+		health = row[1]
+		update_health()
+	phase = row[2]
+	step = row[3]
+	elapsed = row[4]
+	clock = row[5]
+	heading = row[6]
+	landing = row[7]
+	targets.assign(row[8])
+	fireball.visible = row[9]
+	fireball.global_position = row[10]
+	fire_dir = row[11]
+	player = game.player if row[12]==multiplayer.get_unique_id() else game.coop.partner
+
 func _physics_process(delta):
-	if player.hp<=0:
+	if not multiplayer.is_server():
+		position = position.lerp(goal,1-exp(-delta*27))
+		clock += delta
+		elapsed = minf(elapsed+delta,PREP[step] if phase==1 else ACTIVE[step])
+		if fireball.visible:
+			fireball.global_position += fire_dir*174*delta
+		flash = maxf(0,flash-delta)
+		if flash<=0:
+			rig.modulate = Color.WHITE
+		animate_parts()
+		queue_redraw()
+		return
+	var focus = game.coop.nearest(position) if game.coop.active else player
+	if focus!=null:
+		player = focus
+	if not game.coop.active and player.hp<=0:
 		return
 	clock += delta
 	elapsed += delta
 	flash = maxf(0,flash-delta)
 	if flash<=0:
 		rig.modulate = Color.WHITE
-	var hidden: bool = player.hidden_from_enemies()
+	var hidden: bool = focus==null or player.hidden_from_enemies()
 	if hidden and phase!=2:
 		# Abandon any telegraph and reacquire after the player becomes visible.
 		phase = 0
@@ -129,11 +175,13 @@ func _physics_process(delta):
 	if fireball.visible:
 		var start := fireball.global_position
 		fireball.global_position += fire_dir*174*delta
-		var closest := Geometry2D.get_closest_point_to_segment(player.global_position,start,fireball.global_position)
-		if not hidden and closest.distance_to(player.global_position)<15:
-			player.damage(20,fire_dir)
-			fireball.hide()
-		elif not Rect2(-52,-16,584,302).has_point(fireball.global_position):
+		for victim in ([game.player,game.coop.partner] if game.coop.active else [player]):
+			var closest := Geometry2D.get_closest_point_to_segment(victim.global_position,start,fireball.global_position)
+			if victim.hp>0 and not victim.hidden_from_enemies() and closest.distance_to(victim.global_position)<15:
+				victim.damage(20,fire_dir)
+				fireball.hide()
+				break
+		if not Rect2(-52,-16,584,302).has_point(fireball.global_position):
 			fireball.hide()
 	queue_redraw()
 
@@ -176,12 +224,13 @@ func execute():
 		1:
 			hit_claw = false
 		2:
-			var damaged := false
+			var damaged := {}
 			for p in targets:
 				shock.emit(p,5.0)
-				if not damaged and p.distance_to(player.global_position)<=33:
-					player.damage(30,p.direction_to(player.global_position))
-					damaged = true
+				for victim in ([game.player,game.coop.partner] if game.coop.active else [player]):
+					if victim.hp>0 and not victim.hidden_from_enemies() and not damaged.has(victim) and p.distance_to(victim.global_position)<=33:
+						victim.damage(30,p.direction_to(victim.global_position))
+						damaged[victim] = true
 
 func animate_parts():
 	var roar := phase==1 and step==2

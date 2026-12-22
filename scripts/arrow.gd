@@ -1,6 +1,7 @@
 extends Node2D
 const Art = preload("res://scripts/art.gd")
 const SkinArt = preload("res://scripts/ranger_art.gd")
+var visual_only := false
 var game
 var direction := Vector2.RIGHT
 var power := 22.0
@@ -65,6 +66,11 @@ func _physics_process(delta):
 		if touched.has(id) or foe.health<=0:
 			continue
 		touched[id] = true
+		if visual_only:
+			if not nova:
+				retire()
+				return
+			continue
 		if nova:
 			game.ultimate_hit(foe,power,direction)
 		else:

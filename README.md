@@ -1,10 +1,25 @@
-# Köz Yarığı v11 — Karanlık Mahzen
+# Köz Yarığı v13 — İki kişilik co-op
 
-Tek oyunculu, oturum tabanlı bir aksiyon RPG’si. Godot 4.3+ için GDScript ile hazırlandı. Godot 4.7.1 ile test edildi. Haritayı, karakterleri, efektleri ve sesleri oyun üretir. İnternet, harici görsel ve ses dosyası gerekmez.
+Tek başına veya iki kişi oynanan, oturum tabanlı bir aksiyon RPG’si. Godot 4.3+ için GDScript ile hazırlandı. Godot 4.7.1 ile test edildi. Haritayı, karakterleri, efektleri ve sesleri oyun üretir. İnternet, harici görsel ve ses dosyası gerekmez.
 
 ## Başlangıç
 
-Godot’ta project.godot dosyasını içe aktar ve F5 ile çalıştır. Pencere boyutunu oyundan değiştirmek için Godot’un gömülü oynatma seçeneğini kapat. Bir karakter kartına tıkla veya 1–4 tuşlarını kullan. Oyuna Başla düğmesi ya da Enter ile ormana gir.
+Godot’ta project.godot dosyasını içe aktar ve F5 ile çalıştır. Pencere boyutunu oyundan değiştirmek için Godot’un gömülü oynatma seçeneğini kapat. Bir karakter kartına tıkla veya 1–4 tuşlarını kullan. Tek başına oynamak için **Tek Oyunculu Başla** düğmesine tıkla veya Enter’a bas.
+
+## Birlikte oynama
+
+1. İki oyuncu da aynı sürümü çalıştırıp kendi karakterini seçer. Aynı karakter de seçilebilir.
+2. İlk oyuncu **Oda Kur** düğmesiyle UDP 7777 üzerinde bir oda açar. İkinci oyuncu gelene kadar bekler. Esc veya İptal ile bağlantıdan vazgeçebilir.
+3. İkinci oyuncu **IP Adresi** alanına oda sahibinin yerel ağ IP adresini yazıp **Odaya Katıl** düğmesine tıklar. Aynı bilgisayarda iki ayrı oyun penceresiyle deniyorsan 127.0.0.1 kullan. Bu adres diğer bilgisayarlara bağlanmaz.
+4. İkinci oyuncu bağlandığında iki karakter birlikte Köz Meydanı’nda başlar. P1 oda sahibi, P2 katılan oyuncudur.
+
+Bağlantı doğrudan ENet üzerinden kurulur. Güvendiğin oyuncularla erişilebilir bir yerel ağda kullan. Oda listesi, aracı sunucu, otomatik port yönlendirmesi ve devam eden oyuna yeniden bağlanma yoktur. İki kişi ayrı ağlardaysa iki makine arasında UDP 7777 üzerinden doğrudan erişim gerekir.
+
+Düşmanlar, hasar sonuçları, kamp yenilenmesi ve bölge geçişleri oda sahibinin oyununda yönetilir. Oyunculardan biri kapıdan geçtiğinde ikisi de birlikte gider. Zindan görüşü ve keşfi, görevler, sandıklar, envanterler ve yükseltmeler kişiseldir. Düşen XP küreleri ve ganimetler aynı konumda her oyuncu için ayrı ayrı toplanabilir. Cellat can düşürmez. Hasar veren kahraman ulti enerjisini ve varsa can çalma etkisini alır.
+
+Co-op sırasında Esc, Tab, diyaloglar ve seviye seçimi yalnızca kendi kontrollerini durdurur. Oyun ve düşman saldırıları devam eder. Takım arkadaşın hayattaysa 8 saniye sonra onun yanında yarım canla dönersin. İkiniz de düşerseniz oyun biter. Biri odadan ayrılırsa veya bağlantı kesilirse iki taraf da karakter seçimine döner.
+
+## Kontroller
 
 | Tuş | İşlev |
 |---|---|
@@ -12,11 +27,11 @@ Godot’ta project.godot dosyasını içe aktar ve F5 ile çalıştır. Pencere 
 | Fare | Hedefleme |
 | Sol tık veya Boşluk | Temel saldırı |
 | Q ve E | Karakter yetenekleri. Yakında konuşma düğmesi görünürken E diyalog açar. |
-| R | Enerji doluyken ulti, ölünce aynı karakterle yeni oyun |
+| R | Enerji doluyken ulti, tek oyunculuda ölünce aynı karakterle yeni oyun, co-op bittiğinde ana menü |
 | F veya ekrandaki düğme | Yakındaki sandığı aç, mağaraya gir veya zindan kapısını kullan |
 | J | Kabul ettiğin görevler arasında geçiş yap |
 | Tab | Envanter ve statlar. Eşyayı kullanmak için simgesine veya satırına tıkla. |
-| Esc | Duraklat, görüntü modunu değiştir, yeniden başlat veya ana menüye dön |
+| Esc | Tek oyunculuda duraklat, görüntü modunu değiştir veya ana menüye dön. Co-op sırasında menüyü aç ya da odadan ayrıl. |
 
 Karakter oturum boyunca sabittir. Ana menüye dönmek ve yeniden başlatmak bütün ilerlemeyi siler. Kayıt sistemi yoktur.
 

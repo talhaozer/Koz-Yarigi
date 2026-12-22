@@ -91,6 +91,8 @@ func pose(dir: Vector2):
 
 # Sweep each traveled segment, even when a frame covers most of a dash.
 func targets(a: Vector2,b: Vector2,radius: float) -> Array:
+	if not hero.is_multiplayer_authority():
+		return []
 	var query := PhysicsShapeQueryParameters2D.new()
 	if a.is_equal_approx(b):
 		var circle := CircleShape2D.new()
@@ -112,7 +114,7 @@ func targets(a: Vector2,b: Vector2,radius: float) -> Array:
 
 func prepare_star():
 	var radius := STAR_RADIUS
-	var reach := clampf(start.distance_to(hero.get_global_mouse_position()),STAR_RADIUS,112)
+	var reach := clampf(start.distance_to(hero.get_global_mouse_position()) if hero.is_multiplayer_authority() else hero.remote_range,STAR_RADIUS,112)
 	center = start+Vector2.from_angle(angle)*reach
 	if game.in_arena:
 		var margin := Vector2.ONE*STAR_RADIUS
@@ -468,7 +470,7 @@ func nova():
 		exploded = true
 		game.sound.play("nova")
 		var touched := {}
-		for i in 10:
+		for i in (10 if hero.is_multiplayer_authority() else 0):
 			game.arrow(start,Vector2.from_angle(angle+TAU*i/10.0),200,1.0,true,touched)
 		detonate(start,53)
 	if age>=0.51:
