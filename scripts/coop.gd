@@ -43,6 +43,7 @@ func _ready():
 	set_process(false)
 	NetworkManager.party_ready.connect(start)
 	NetworkManager.session_ended.connect(disconnected)
+	NetworkManager.guest_left.connect(detach_guest)
 
 func start():
 	var me := multiplayer.get_unique_id()
@@ -51,12 +52,12 @@ func start():
 			other_id = id
 	if not other_id:
 		return
+	var rejoining: bool = game.started and multiplayer.is_server()
 	active = true
 	for id in NetworkManager.players:
 		zones[id] = "jungle"
 	game.drops.begin()
-	for foe in foes.values():
-		foe.scale_health()
+	rescale_party()
 	var local = game.player
 	local.name = str(me)
 	local.set_multiplayer_authority(me)
@@ -77,11 +78,111 @@ func start():
 	var role: int = NetworkManager.players[me]
 	game.hud.selected = role
 	game.hud.portrait.texture = game.hud.faces[role]
-	game.begin(role)
-	position_pair()
+	if rejoining:
+		restore_partner()
+	else:
+		game.begin(role)
+		position_pair()
+		SaveManager.resume_world()
 	game.camera.make_current()
 	set_process(true)
 	print("Co-op ready ",me," ",NetworkManager.players)
+
+func rescale_party():
+	# Changing the number of players must not heal a damaged target.
+	for foe in foes.values():
+		var fraction: float = foe.health/foe.max_health
+		foe.scale_health()
+		foe.health = foe.max_health*fraction
+	if is_instance_valid(game.boss) and game.boss.health>0:
+		var dragon = game.boss
+		var fraction: float = dragon.health/dragon.max_health
+		dragon.max_health = 1800 if active else 1000
+		dragon.health = dragon.max_health*fraction
+		dragon.bar.max_value = dragon.max_health
+		dragon.update_health()
+
+# -1 represents the absent guest. The saved owner is always the profile,
+# never the transient ENet peer number.
+func rebind_loot(previous: int,current: int):
+	for entry in game.drops.live.values():
+		var item = entry.node
+		if item.owner_peer==previous:
+			item.owner_peer = current
+		if entry.giver==previous:
+			entry.giver = current
+			item.giver = current
+	for orb in orbs.values():
+		if is_instance_valid(orb) and orb.owner_peer==previous:
+			orb.owner_peer = current
+	if split_remainder.has(previous):
+		split_remainder[current] = split_remainder[previous]
+		split_remainder.erase(previous)
+
+func detach_guest(id: int):
+	if not active or id!=other_id:
+		return
+	cancel_remote()
+	for effect in [remote_wave,remote_turret]:
+		if is_instance_valid(effect):
+			effect.queue_free()
+	remote_wave = null
+	remote_turret = null
+	remote_ult = null
+	for foe in foes.values():
+		if foe.player==partner:
+			foe.player = game.player
+			foe.windup = 0
+			foe.memory = 0
+	if is_instance_valid(game.boss):
+		game.boss.player = game.player
+	rebind_loot(id,-1)
+	partner.hide()
+	partner.queue_free()
+	partner = null
+	active = false
+	set_process(false)
+	traveling.erase(id)
+	zones.erase(id)
+	remote_region = -1
+	other_id = 0
+	remote_down = false
+	last_frame = -1
+	down_tick = -1
+	injury_lock = 0
+	last_hit.clear()
+	revision = 0
+	hit_revision = 0
+	rescale_party()
+	game.sync_simulation()
+	game.hud.queue_redraw()
+
+func prepare_rejoin():
+	# Defeating the dragon while the guest is away ends that encounter.
+	var row := SaveManager.cached_client
+	if row.get("current_zone")=="boss" and (not is_instance_valid(game.boss) or game.boss.health<=0):
+		row.current_zone = "jungle"
+		row.position = SaveManager.Codec.point(game.RECOVERY)
+
+func restore_partner():
+	var row := SaveManager.cached_client
+	remote_region = maxi(0,game.ZONES.find(row.get("current_zone","jungle")))
+	if remote_region==1:
+		game.load_crypt()
+	elif remote_region==2:
+		game.load_arena()
+	rebind_loot(-1,other_id)
+	partner.current_zone = game.ZONES[remote_region]
+	zones[other_id] = partner.current_zone
+	zones[1] = game.current_zone
+	partner.max_health = maxi(1,int(row.get("max_health",100)))
+	partner.hp = clampf(row.get("hp",partner.max_health),0.001,partner.max_health)
+	goal = SaveManager.safe_position(row,remote_region,game.BASE)
+	partner.position = goal
+	game.get_tree().paused = false
+	game.sync_simulation()
+	game.hud.queue_redraw()
+	SaveManager.notify("İkinci oyuncu yeniden katıldı.")
 
 func disconnected():
 	active = false
@@ -572,7 +673,10 @@ func room_ready():
 		game.change_room(false)
 	solo_trip = false
 	game.unlock()
-	announce_life()
+	if active:
+		announce_life()
+	else:
+		traveling.clear()
 	if game.stats.pending>0:
 		game.show_upgrade()
 

@@ -17,7 +17,7 @@ const POOLS = [
 	[["camps book","kills book","camps potion"],["guard book","guard potion","guard book book"],["camps gem potion","kills book gem","guard gem camps"]],
 	[["potion book","potion kills","potion camps"],["book book potion","book potion camps","book potion kills"],["book book gem potion","book gem potion","camps gem potion"]],
 	[["book kills","book camps","book book"],["book book book cost","book book cost","camps book cost"],["book gem camps","kills gem potion","book book gem"]]]
-const REWARDS = [["2 XP Kristali","Elmas ayakkabı","Üstün güç +%15"],["Demir başlık ve ayakkabı","2 Güç İksiri","Kalıcı +1 savunma"],["Çelik gövde","3 Can İksiri","Kalıcı +8 azami can"],["2 Hız İksiri","Altın bacaklık","Kalıcı +4 hız"]]
+const REWARDS = [["2 XP Kristali ve Köz Yüzüğü","Elmas ayakkabı","Üstün güç +%15"],["Demir başlık ve ayakkabı","2 Güç İksiri","Demir gövde, bacak ve +1 savunma"],["Çelik gövde","3 Can İksiri","Kalıcı +8 azami can"],["2 Hız İksiri ve Yel Yüzüğü","Altın bacaklık","Altın başlık, gövde, çizme ve +4 hız"]]
 const COLORS = [Color("ffbd60"),Color("7df8ce"),Color("ff7862"),Color("d698ff"),Color("8acfff")]
 const METAL = ["Demir","Çelik","Altın","Elmas"]
 const Inventory = preload("res://scripts/inventory.gd")
@@ -26,7 +26,8 @@ var inventory: Inventory
 const GEAR = [["Miğfer","Zırh","Baldır Zırhı","Çizme"],["Şapka","Cübbe","Şalvar","Bot"],["Başlık","Yelek","Dizlik","Çizme"],["Maske","Pelerin","Baldırlık","Çizme"]]
 const PART = Inventory.PART
 const MAT = Inventory.MAT
-const BONUS = ["+1 savunma","+5 azami can","+1 savunma","+3 hız","+2 hız"]
+const BONUS = ["+1 savunma","+5 azami can","+1 savunma","+3 hız","+2 hız",
+	"+2 azami can","+1 hız","+5 azami can","+1 savunma","+1 savunma","+5 azami can","+2 hız"]
 const TRADES = [[0,1,1],[1,1,2],[3,2,0]]
 var stage := [0,0,0,0,0]
 var active := [false,false,false,false,false]
@@ -58,27 +59,31 @@ func defense() -> int:
 	return int(worn[0]>=0)+int(worn[2]>=0)+int(stage[2]==3)
 
 func speed() -> int:
-	return 4*int(stage[4]==3)+(3 if worn[3]==3 else (2 if worn[3]==4 else 0))
+	return 4*int(stage[4]==3)+(3 if worn[3]==3 else (2 if worn[3]>=0 else 0))+int(worn.has(6))
 
 func title(id: int,role: int) -> String:
+	if PART[id]==Inventory.RING:
+		return "Köz Yüzüğü" if id==5 else "Yel Yüzüğü"
 	return METAL[MAT[id]]+" "+GEAR[role][PART[id]]
 
-func equip(id: int,game):
-	if not owned[id]:
-		note = "Bu parçayı henüz kazanmadın."
-		return
-	var slot: int = PART[id]
-	var remove: bool = worn[slot]==id
-	if inventory.conflict(id,worn):
-		note = METAL[MAT[id]]+" zaten takılı. Önce diğer parçayı çıkar."
-		return
-	worn[slot] = -1 if remove else id
+func equip(id: int,game,destination: int=-2) -> bool:
+	if destination==-2:
+		destination = -1 if worn.has(id) else inventory.preferred_slot(id)
+	if not inventory.place(id,destination):
+		return false
 	refresh_health(game.player)
-	note = title(id,game.player.role)+(" çıkarıldı" if remove else " kuşanıldı")
+	note = title(id,game.player.role)+(" çıkarıldı" if destination==-1 else " kuşanıldı")
 	game.sound.play("equip")
-	game.drops.record("equip",id)
+	game.drops.record("equip",id,destination)
+	return true
 
 func icon(id: int) -> Texture2D:
+	if PART[id]==Inventory.RING:
+		var ring := ["...###...","..#wrB#..",".#yrrry#.","#wy###yy#","#y#...#o#","#y#...#o#","#oy...yo#",".#oyyyo#.","..#####.."]
+		if id==6:
+			for i in ring.size():
+				ring[i] = ring[i].replace("r","T").replace("B","t").replace("y","A").replace("o","a")
+		return Art.icon(ring,"ring"+str(id))
 	var rows: Array = [
 		["..#####..",".#xxxxx#.","#xwxxxxX#","#xxxxxxX#","#X#####X#","#X#...#X#","##.....##"],
 		["###...###","#xx###xx#","#wxxyxxX#","##xxxxx##",".#xxxxX#.",".#XXXXX#.",".#######."],
@@ -132,20 +137,31 @@ func act(id: int,index: int,game,mirror: bool=false):
 	stage[id] += 1
 	active[id] = false
 	match id*10+tier:
-		10: bag[3] += 2
+		10:
+			bag[3] += 2
+			owned[5] = true
 		11: owned[3] = true
 		12: finished = true
 		20:
 			owned[0] = true
 			owned[4] = true
 		21: bag[1] += 2
+		22:
+			owned[7] = true
+			owned[8] = true
 		30: owned[1] = true
 		31: bag[0] += 3
-		40: bag[2] += 2
+		40:
+			bag[2] += 2
+			owned[6] = true
 		41: owned[2] = true
+		42:
+			for part in [9,10,11]:
+				owned[part] = true
 	if mirror:
 		return
 	game.drops.record("reward",id)
+	SaveManager.autosave()
 	var hero = game.player
 	refresh_health(hero)
 	if id==3 and tier==2:
@@ -160,7 +176,7 @@ func refresh_health(hero):
 	hero.hp = minf(hero.hp,hero.max_health)
 
 func maximum(hero) -> int:
-	return 100+4*hero.rank("vigor")-10*int(sacrificed)+5*int(worn[1]>=0)+8*int(stage[3]==3)
+	return 100+4*hero.rank("vigor")-10*int(sacrificed)+5*int(worn[1]>=0)+8*int(stage[3]==3)+2*int(worn.has(5))
 
 func _init(items: Inventory=Inventory.new()):
 	inventory = items

@@ -60,6 +60,7 @@ func _physics_process(delta):
 
 func collect_orb():
 	if not game.coop.active:
+		game.coop.orbs.erase(net_id)
 		grant(value)
 
 func grant(amount: int):

@@ -1,5 +1,6 @@
 extends Control
 
+const Slot = preload("res://scripts/inventory_slot.gd")
 const Art = preload("res://scripts/art.gd")
 const Relic = preload("res://scripts/relic_art.gd")
 const GOLD = Color("ffcf73")
@@ -26,6 +27,17 @@ var tabs: Array[Button] = []
 var gear: Array[Button] = []
 var items: Array = []
 var equipped := []
+# Order is cosmetic and local to this player. Each filter keeps its own
+# empty cells and positions, indexed by stable item keys, never stack counts.
+var layouts := [[],[],[]]
+var catalog := {}
+var item_count := 0
+var pinned := ""
+var context := PanelContainer.new()
+var choices := VBoxContainer.new()
+var popup_key := ""
+var popup_slot := -1
+var dragging := {}
 var selected := 0
 var fingerprint := 0
 var hover: Button
@@ -49,7 +61,8 @@ func _ready():
 	bag_scroll.add_child(grid)
 	for i in game.inventory.SLOTS.size():
 		var rect := Rect2(181+98*(i%2),48+49*floori(i/2.0),30,30)
-		gear.append(make_button(self,rect,unequip.bind(i)))
+		var slot := make_slot(self,rect,i,true)
+		gear.append(slot)
 	setup_scroll(buff_scroll,Rect2(321,133,145,28))
 	buffs.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	buffs.add_theme_font_size_override("font_size",9)
@@ -57,6 +70,7 @@ func _ready():
 	buffs.add_theme_color_override("font_color",JADE)
 	buff_scroll.add_child(buffs)
 	close = make_button(self,Rect2(399,244,68,16),hud.close_menu)
+	setup_context()
 	set_process(false)
 
 func setup_scroll(box: ScrollContainer,rect: Rect2):
@@ -73,8 +87,22 @@ func setup_scroll(box: ScrollContainer,rect: Rect2):
 		bar.add_theme_stylebox_override(key,style)
 	add_child(box)
 
+func make_slot(parent: Control,rect: Rect2,index: int,is_gear: bool) -> Slot:
+	var slot := Slot.new()
+	slot.board = self
+	slot.index = index
+	slot.gear = is_gear
+	configure_button(slot,parent,rect)
+	slot.mouse_filter = Control.MOUSE_FILTER_STOP
+	return slot
+
 func make_button(parent: Control,rect: Rect2,pressed: Callable) -> Button:
 	var b := Button.new()
+	configure_button(b,parent,rect)
+	b.pressed.connect(pressed)
+	return b
+
+func configure_button(b: Button,parent: Control,rect: Rect2):
 	b.focus_mode = Control.FOCUS_NONE
 	b.flat = true
 	b.mouse_filter = Control.MOUSE_FILTER_PASS
@@ -83,9 +111,7 @@ func make_button(parent: Control,rect: Rect2,pressed: Callable) -> Button:
 	b.custom_minimum_size = rect.size
 	b.size = rect.size
 	b.position = rect.position
-	b.pressed.connect(pressed)
 	parent.add_child(b)
-	return b
 
 func open():
 	selected = 0
@@ -99,16 +125,26 @@ func _notification(what):
 	if what==NOTIFICATION_VISIBILITY_CHANGED and not is_visible_in_tree():
 		set_process(false)
 		hover = null
+		pinned = ""
+		close_context()
+		if not dragging.is_empty() and is_inside_tree() and get_viewport().gui_is_dragging():
+			get_viewport().gui_cancel_drag()
+		dragging = {}
+	elif what==NOTIFICATION_DRAG_END:
+		dragging = {}
+		refresh_cells()
 
 func select_tab(index: int):
 	selected = index
+	pinned = ""
+	close_context()
 	bag_scroll.scroll_vertical = 0
 	rebuild()
 
 func describe(kind: String,id: int,count: int,taken: bool=false) -> Dictionary:
 	var s = game.stats
 	var q = game.quests
-	var item := {"kind":kind,"id":id,"count":count,"taken":taken}
+	var item := {"key":kind+str(id),"kind":kind,"id":id,"count":count,"taken":taken}
 	match kind:
 		"bag":
 			item.icon = s.icon(id)
@@ -116,96 +152,278 @@ func describe(kind: String,id: int,count: int,taken: bool=false) -> Dictionary:
 			item.type = "Kristal" if id==3 else "İksir"
 			item.rarity = [0,1,1,2][id]
 			item.effect = s.INFO[id]
-			item.hint = "Tıkla • Kullan"
+			item.hint = "Sağ tık  •  Kullan / Yere At"
 		"owned":
 			item.icon = q.icon(id)
 			item.title = q.title(id,game.player.role)
-			item.type = "Zırh / "+q.SLOTS[q.PART[id]]
+			item.type = "Yüzük" if q.PART[id]==game.inventory.RING else "Zırh / "+q.SLOTS[q.PART[id]]
 			item.rarity = q.MAT[id]
 			item.effect = q.BONUS[id]
-			item.hint = "Tıkla • Çıkar" if taken else "Tıkla • Kuşan"
+			item.hint = "Sağ tık  •  Çıkar / Yere At" if taken else "Sağ tık  •  Kuşan / Yere At"
 		"books":
 			item.icon = Relic.icon(id)
 			item.title = Relic.BOOKS[id]+" Kitabı"
 			item.type = "Kadim kitap"
 			item.rarity = 2
 			item.effect = "Görev koşulunu karşılar."
-			item.hint = "Koleksiyonda kalır"
+			item.hint = "Sağ tık  •  Yere At"
 		"gems":
 			item.icon = Relic.icon(id+8)
 			item.title = Relic.GEMS[id]
 			item.type = "Mücevher"
 			item.rarity = 3
 			item.effect = "Görevde teslim edilir."
-			item.hint = "Teslimde tüketilir"
+			item.hint = "Sağ tık  •  Yere At"
 	return item
+
+func reconcile(order: Array,keys: Array):
+	# Keep holes deliberately left by the player. New loot fills the
+	# earliest available cell without shifting a selected or dragged item.
+	var incoming := keys.duplicate()
+	for i in order.size():
+		if incoming.has(order[i]):
+			incoming.erase(order[i])
+		else:
+			order[i] = ""
+	for key in incoming:
+		place_in_bag(order,key,order.find(""))
+	var used := order.size()
+	while used>0 and order[used-1]=="":
+		used -= 1
+	var cells := COLUMN_COUNT*maxi(MIN_ROWS,ceili(float(used+1)/COLUMN_COUNT))
+	while order.size()<cells:
+		order.append("")
+	order.resize(cells)
+
+func place_in_bag(order: Array,key: String,at: int):
+	if at<0:
+		order.append(key)
+		return
+	while order.size()<=at:
+		order.append("")
+	var old := order.find(key)
+	if old==at:
+		return
+	var displaced: String = order[at]
+	order[at] = key
+	if old>=0:
+		order[old] = displaced
+	elif displaced!="":
+		var free := order.find("")
+		if free<0:
+			order.append(displaced)
+		else:
+			order[free] = displaced
 
 func rebuild():
 	hover = null
 	items.clear()
 	equipped.clear()
+	catalog.clear()
+	var groups := [[],[],[]]
 	for entry in game.inventory.entries():
-		if (selected==1 and entry.kind!="bag") or (selected==2 and entry.kind=="bag"):
-			continue
-		items.append(describe(entry.kind,entry.id,entry.count))
+		var info := describe(entry.kind,entry.id,entry.count)
+		catalog[info.key] = info
+		groups[0].append(info.key)
+		groups[1 if entry.kind=="bag" else 2].append(info.key)
+	for tab in layouts.size():
+		reconcile(layouts[tab],groups[tab])
+	item_count = groups[selected].size()
+	for key in layouts[selected]:
+		items.append(catalog.get(key,{}))
 	for id in game.quests.worn:
-		equipped.append({} if id<0 else describe("owned",id,1,true))
-	var rows := maxi(MIN_ROWS,ceili(float(items.size())/COLUMN_COUNT))
-	while grid.get_child_count()<rows*COLUMN_COUNT:
+		var info := {} if id<0 else describe("owned",id,1,true)
+		equipped.append(info)
+		if id>=0:
+			catalog[info.key] = info
+	while grid.get_child_count()<items.size():
 		var index := grid.get_child_count()
-		var b := make_button(grid,Rect2(0,0,33,33),activate.bind(index))
+		var b := make_slot(grid,Rect2(0,0,33,33),index,false)
 		b.draw.connect(draw_slot.bind(b,index))
-		b.gui_input.connect(slot_input.bind(index,b))
-	for b in grid.get_children():
-		b.visible = b.get_index()<rows*COLUMN_COUNT
-		b.queue_redraw()
+	if not catalog.has(pinned):
+		pinned = ""
+	if context.visible and (not catalog.has(popup_key) or slot_for(catalog[popup_key])!=popup_slot):
+		close_context()
 	fingerprint = hash(game.inventory.inventory_data)
+	refresh_cells()
+
+func refresh_cells():
+	for b in grid.get_children():
+		b.visible = b.get_index()<items.size()
+		b.queue_redraw()
 	queue_redraw()
 
 func say(text: String):
 	notice = text
 	notice_time = 2.8
 
-func slot_input(event: InputEvent,index: int,button: Button):
-	if not visible or index>=items.size() or not event is InputEventMouseButton:
-		return
-	if event.pressed and event.button_index==MOUSE_BUTTON_RIGHT:
-		button.accept_event()
-		var item: Dictionary = items[index]
-		if game.drops.discard(item.kind,item.id):
-			say(item.title+" yere bırakıldı.")
-			rebuild()
-		else:
-			say("Bu eşyayı şu an bırakamazsın.")
+func item_at(slot: Slot) -> Dictionary:
+	var list: Array = equipped if slot.gear else items
+	return list[slot.index] if slot.index<list.size() else {}
 
-func activate(index: int):
-	if not visible or index<0 or index>=items.size():
+func slot_for(item: Dictionary) -> int:
+	return game.quests.worn.find(item.id) if item.kind=="owned" else -1
+
+func select_slot(slot: Slot,right: bool,at: Vector2):
+	close_context()
+	var item := item_at(slot)
+	pinned = item.get("key","")
+	refresh_cells()
+	if right and not item.is_empty():
+		show_context(item,slot.global_position+at-global_position)
+
+func begin_drag(slot: Slot,item: Dictionary) -> Dictionary:
+	close_context()
+	pinned = item.key
+	dragging = {"source":slot,"key":item.key,"tab":selected}
+	refresh_cells()
+	return dragging
+
+func accepts_drop(target: Slot,data: Variant) -> bool:
+	if not visible or dragging.is_empty() or not data is Dictionary or data!=dragging:
+		return false
+	var src: Slot = data.source
+	if src==target or data.tab!=selected or item_at(src).get("key","")!=data.key:
+		return false
+	if hash(game.inventory.inventory_data)!=fingerprint:
+		return false
+	var item := item_at(src)
+	if not target.gear:
+		return true
+	return item.kind=="owned" and game.inventory.fits(item.id,target.index)
+
+func equip_item(item: Dictionary,to: int,from_cell: int=-1):
+	if not game.quests.equip(item.id,game,to):
 		return
-	var item: Dictionary = items[index]
-	match item.kind:
-		"bag":
+	if to>=0 and from_cell>=0:
+		var old: Dictionary = equipped[to]
+		if not old.is_empty():
+			layouts[selected][from_cell] = old.key
+	say(game.quests.note)
+
+func place_drop(target: Slot,data: Dictionary):
+	var src: Slot = data.source
+	var item := item_at(src)
+	if target.gear:
+		equip_item(item,target.index,-1 if src.gear else src.index)
+	else:
+		if src.gear:
+			if not game.quests.equip(item.id,game,-1):
+				return
+			say(game.quests.note)
+			if selected==1:
+				selected = 0
+		place_in_bag(layouts[selected],item.key,target.index)
+	rebuild()
+
+func setup_context():
+	context.name = "Options"
+	context.process_mode = Node.PROCESS_MODE_ALWAYS
+	context.mouse_filter = Control.MOUSE_FILTER_STOP
+	context.z_index = 30
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color("0a141b")
+	style.border_color = GOLD
+	style.set_border_width_all(1)
+	style.set_content_margin_all(3)
+	style.shadow_color = Color("000000aa")
+	style.shadow_offset = Vector2(2,2)
+	style.shadow_size = 1
+	context.add_theme_stylebox_override("panel",style)
+	choices.add_theme_constant_override("separation",1)
+	context.add_child(choices)
+	add_child(context)
+	context.hide()
+
+func show_context(item: Dictionary,at: Vector2):
+	popup_key = item.key
+	popup_slot = slot_for(item)
+	if item.kind=="bag":
+		add_choice("Kullan")
+	elif item.kind=="owned":
+		add_choice("Çıkar" if item.taken else "Kuşan")
+	add_choice("Yere At")
+	context.show()
+	context.reset_size()
+	var offset := Vector2(3,3)
+	if at.x+offset.x+context.size.x>size.x*0.65:
+		offset.x = -context.size.x-3
+	context.position = (at+offset).round().clamp(Vector2(4,4),size-context.size-Vector2(4,4))
+
+func add_choice(label: String):
+	var b := Button.new()
+	b.text = label
+	b.focus_mode = Control.FOCUS_NONE
+	b.custom_minimum_size = Vector2(79,20)
+	b.add_theme_font_size_override("font_size",10)
+	for mode in ["normal","hover","pressed","hover_pressed"]:
+		var style := StyleBoxFlat.new()
+		style.bg_color = Color("12282c") if mode=="normal" else Color("594021")
+		b.add_theme_stylebox_override(mode,style)
+	b.add_theme_color_override("font_color",Color("ffae83") if label=="Yere At" else IVORY)
+	b.add_theme_color_override("font_hover_color",GOLD)
+	b.pressed.connect(choose.bind(label))
+	choices.add_child(b)
+
+func close_context():
+	context.hide()
+	popup_key = ""
+	for child in choices.get_children():
+		if hover==child:
+			hover = null
+		choices.remove_child(child)
+		child.queue_free()
+
+func _input(event: InputEvent):
+	if not is_visible_in_tree() or not context.visible:
+		return
+	if event.is_action_pressed("pause"):
+		close_context()
+		get_viewport().set_input_as_handled()
+	elif event is InputEventMouseButton and event.pressed and not context.get_global_rect().has_point(event.position):
+		close_context()
+		if event.button_index==MOUSE_BUTTON_LEFT:
+			get_viewport().set_input_as_handled()
+
+func choose(label: String):
+	var item: Dictionary = catalog.get(popup_key,{})
+	var source := popup_slot
+	close_context()
+	if item.is_empty() or slot_for(item)!=source or not visible or game.locked:
+		return
+	if not game.inventory.can_discard(item.kind,item.id,source):
+		rebuild()
+		return
+	match label:
+		"Kullan":
 			var before: int = game.stats.bag[item.id]
 			game.consume(item.id)
 			say(item.title+" kullanıldı." if game.stats.bag[item.id]<before else "Canın zaten dolu.")
-		"owned":
-			game.quests.equip(item.id,game)
-			say(game.quests.note)
-		_:
-			say(item.hint)
+		"Kuşan":
+			equip_item(item,game.inventory.preferred_slot(item.id),layouts[selected].find(item.key))
+		"Çıkar":
+			equip_item(item,-1)
+			if selected==1:
+				selected = 0
+		"Yere At":
+			if game.drops.discard(item.kind,item.id,source):
+				say(item.title+" yere bırakıldı.")
+			else:
+				say("Bu eşyayı şu an bırakamazsın.")
 	rebuild()
 
-func unequip(slot: int):
-	var id: int = game.quests.worn[slot]
-	if visible and id>=0:
-		game.quests.equip(id,game)
-		say(game.quests.note)
-		rebuild()
 
 func _process(delta):
 	if not visible:
 		return
 	if hash(game.inventory.inventory_data)!=fingerprint:
 		rebuild()
+	if not dragging.is_empty():
+		var at := bag_scroll.get_local_mouse_position()
+		if Rect2(Vector2.ZERO,bag_scroll.size).has_point(at):
+			var shift := -1 if at.y<13 else (1 if at.y>bag_scroll.size.y-13 else 0)
+			if shift!=0:
+				bag_scroll.get_v_scroll_bar().value += shift*delta*135
 	var current := get_viewport().gui_get_hovered_control() as Button
 	if current!=hover:
 		if hover:
@@ -276,9 +494,26 @@ func cell(canvas: Control,r: Rect2,item: Dictionary,hot: bool):
 
 func draw_slot(b: Button,index: int):
 	var item: Dictionary = items[index] if index<items.size() else {}
-	cell(b,Rect2(Vector2.ZERO,b.size),item,b==hover)
+	var r := Rect2(Vector2.ZERO,b.size)
+	cell(b,r,item,b==hover)
+	decorate(b,r,b,item)
+
+func decorate(canvas: Control,r: Rect2,slot: Button,item: Dictionary):
+	if not dragging.is_empty():
+		if dragging.source==slot:
+			canvas.draw_rect(r.grow(-1),Color("09111c99"))
+		elif slot==hover or (slot in gear and accepts_drop(slot,dragging)):
+			var tint := JADE if accepts_drop(slot,dragging) else Color("ff8678")
+			canvas.draw_rect(r.grow(-1),Color(tint,0.2))
+			canvas.draw_rect(r,tint,false,2.0)
+	elif not pinned.is_empty() and item.get("key","")==pinned:
+		canvas.draw_rect(r.grow(-1),GOLD,false,1.0)
+		for point in [r.position,r.end-Vector2(4,4)]:
+			canvas.draw_rect(Rect2(point,Vector2(4,4)),GOLD)
 
 func inspected() -> Dictionary:
+	if catalog.has(pinned):
+		return catalog[pinned]
 	if hover and hover.get_parent()==grid and hover.get_index()<items.size():
 		return items[hover.get_index()]
 	var slot := gear.find(hover)
@@ -286,7 +521,7 @@ func inspected() -> Dictionary:
 		if not equipped[slot].is_empty():
 			return equipped[slot]
 		return {"title":game.inventory.SLOTS[slot],"icon":empty_icon(slot),"type":"Aksesuar" if slot>=4 else "Zırh",
-			"rarity":0,"effect":"İleride açılacak." if slot>=4 else "Boş ekipman yuvası",
+			"rarity":0,"effect":"İki el de yüzük kabul eder." if slot>=4 else "Boş ekipman yuvası",
 			"hint":"Sol yüzük / Tılsım" if slot==4 else ("Sağ yüzük" if slot==5 else "Çantadan kuşan")}
 	return {}
 
@@ -316,7 +551,7 @@ func _draw():
 func draw_bag():
 	draw_texture_rect(Art.icon(BAG_ICON,"inventory_satchel"),Rect2(14,12,14,14),false)
 	text_at(32,24,"ÇANTA",12,GOLD)
-	text_at(87,23,"%d çeşit" % items.size(),9,MUTED,80,HORIZONTAL_ALIGNMENT_RIGHT)
+	text_at(87,23,"%d çeşit" % item_count,9,MUTED,80,HORIZONTAL_ALIGNMENT_RIGHT)
 	for i in tabs.size():
 		var r := tabs[i].get_rect()
 		var active := selected==i
@@ -355,6 +590,7 @@ func draw_hero():
 		cell(self,r,equipped[i],gear[i]==hover)
 		if equipped[i].is_empty():
 			draw_texture_rect(empty_icon(i),r.grow(-6),false,Color("a1bec68e"))
+		decorate(self,r,gear[i],equipped[i])
 	draw_rect(Rect2(181,181,128,1),RULE)
 	var label: String = ["KILIÇ","ASA","UZUN YAY","TIRPAN"][p.role]
 	text_at(181,195,label,11,GOLD,128)
@@ -409,9 +645,9 @@ func draw_info(item: Dictionary):
 	if item.is_empty():
 		crystal(335,173,GOLD)
 		text_at(346,177,"İNCELEME",11,GOLD)
-		text_at(329,194,"Ayrıntılar için bir eşyanın",9,IVORY)
-		text_at(329,206,"üzerine gel.",9,IVORY)
-		text_at(329,228,"Sağ tık • Yere at",9,MUTED)
+		text_at(329,194,"Sol tıkla incelemeyi sabitle.",9,IVORY,130)
+		text_at(329,207,"Sürükleyerek taşı veya kuşan.",9,IVORY,130)
+		text_at(329,228,"Sağ tık  •  Seçenekler",9,GOLD,130)
 		return
 	var c: Color = TINT[item.rarity]
 	frame(Rect2(326,168,35,35),c,INK.lerp(c,0.14))
@@ -420,10 +656,7 @@ func draw_info(item: Dictionary):
 	text_at(365,190,item.type+("  ×"+str(item.count) if item.get("count",0)>1 else ""),9,MUTED,98,HORIZONTAL_ALIGNMENT_LEFT)
 	text_at(365,202,RARITY[item.rarity] if item.has("kind") else "Boş",9,c)
 	text_at(327,215,item.effect,10,JADE,133,HORIZONTAL_ALIGNMENT_LEFT)
-	var hint: String = item.hint
-	if item.has("kind") and not item.taken:
-		hint = ("Kullan  •  " if item.kind=="bag" else ("Kuşan  •  " if item.kind=="owned" else ""))+"Sağ tık   Yere at"
-	text_at(327,230,hint,9,GOLD)
+	text_at(327,230,item.hint,9,GOLD,133)
 
 func draw_footer():
 	var q = game.quests
@@ -435,7 +668,7 @@ func draw_footer():
 	var hint := "J   Görev takibini değiştir"
 	if q.pinned>0:
 		hint = "J   "+q.SHORT[q.pinned]+"  •  "+q.TITLES[q.pinned-1][q.stage[q.pinned]]
-	if items.is_empty():
+	if item_count==0:
 		hint = "Çanta boş" if selected==0 else "Bu sekmede eşya yok"
 	text_at(152,256,notice if notice_time>0 else hint,9,GOLD if notice_time>0 else MUTED,242)
 	frame(close.get_rect(),IVORY if close==hover else Color("987a4e"),Color("513528") if close==hover else INK)

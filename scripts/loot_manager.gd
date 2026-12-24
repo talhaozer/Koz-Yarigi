@@ -22,6 +22,7 @@ func _ready():
 	net = game.coop
 
 func begin():
+	last_request = 0
 	if multiplayer.is_server():
 		guest_quests.contracts = game.quests.contracts.duplicate(true)
 		send_contracts.call_deferred()
@@ -55,12 +56,12 @@ func allowed(peer: int,area: int) -> bool:
 
 # Reproduce local spending and earned rewards on the host. Never accept a
 # client-provided item count, death manifest, gear bonus or loot table.
-func record(action: String,index: int):
+func record(action: String,index: int,destination: int=-1):
 	if net.active and not multiplayer.is_server():
-		transaction.rpc_id(1,action,index)
+		transaction.rpc_id(1,action,index,destination)
 
 @rpc("any_peer","call_remote","reliable")
-func transaction(action: String,index: int):
+func transaction(action: String,index: int,destination: int):
 	if not from_guest() or net.remote_down:
 		return
 	match action:
@@ -68,9 +69,7 @@ func transaction(action: String,index: int):
 			if guest.can_give("bag",index):
 				guest.change("bag",index,-1)
 		"equip":
-			if guest.valid("owned",index) and guest_quests.owned[index] and not guest.conflict(index,guest_quests.worn):
-				var slot: int = Inventory.PART[index]
-				guest_quests.worn[slot] = -1 if guest_quests.worn[slot]==index else index
+			guest.place(index,destination)
 		"reward","trade":
 			var npc := index if action=="reward" else 0
 			if npc<0 or npc>=game.villagers.size() or net.remote_region!=0:
@@ -144,28 +143,28 @@ func death(peer: int,area: int,at: Vector2):
 		at = game.RECOVERY
 	spawn("death",-1,at,area,peer,0,contents)
 
-func discard(kind: String,index: int) -> bool:
+func discard(kind: String,index: int,slot: int=-1) -> bool:
 	var me := multiplayer.get_unique_id()
-	if game.locked or game.won or game.player.hp<=0 or not game.inventory.can_give(kind,index):
+	if game.locked or game.won or game.player.hp<=0 or not game.inventory.can_discard(kind,index,slot):
 		return false
 	var dir: Vector2 = game.player.facing.normalized()
 	if dir.is_zero_approx():
 		dir = Vector2.DOWN
 	if multiplayer.is_server():
-		return toss(me,kind,index,dir)
+		return toss(me,kind,index,dir,slot)
 	# Reserve one unit until acceptance to prevent simultaneous use or double taps.
 	serial += 1
-	pending[serial] = [kind,index]
-	game.inventory.change(kind,index,-1)
-	request_drop.rpc_id(1,serial,kind,index,dir)
+	pending[serial] = [kind,index,slot]
+	debit(me,kind,index,slot)
+	request_drop.rpc_id(1,serial,kind,index,dir,slot)
 	return true
 
 @rpc("any_peer","call_remote","reliable")
-func request_drop(ticket: int,kind: String,index: int,dir: Vector2):
+func request_drop(ticket: int,kind: String,index: int,dir: Vector2,slot: int):
 	if not from_guest() or ticket<=last_request:
 		return
 	last_request = ticket
-	var accepted := dir.is_finite() and toss(net.other_id,kind,index,dir)
+	var accepted := dir.is_finite() and toss(net.other_id,kind,index,dir,slot)
 	receipt.rpc_id(net.other_id,ticket,accepted)
 
 @rpc("authority","call_remote","reliable")
@@ -176,11 +175,19 @@ func receipt(ticket: int,accepted: bool):
 	pending.erase(ticket)
 	if not accepted:
 		game.inventory.change(item[0],item[1],1)
-		game.hud.inventory_view.say("Eşya çantana geri döndü.")
+		if item[2]>=0 and game.quests.worn[item[2]]==-1:
+			game.inventory.place(item[1],item[2])
+			game.quests.refresh_health(game.player)
+		game.hud.inventory_view.say("Eşya geri verildi.")
 
-func toss(peer: int,kind: String,index: int,dir: Vector2) -> bool:
+func debit(peer: int,kind: String,index: int,slot: int):
+	account(peer).debit(kind,index,slot)
+	if slot>=0 and peer==multiplayer.get_unique_id():
+		game.quests.refresh_health(game.player)
+
+func toss(peer: int,kind: String,index: int,dir: Vector2,slot: int) -> bool:
 	var area := area_of(peer)
-	if not allowed(peer,area) or not account(peer).can_give(kind,index):
+	if not allowed(peer,area) or not account(peer).can_discard(kind,index,slot):
 		return false
 	var base := location(peer)
 	var at := base
@@ -195,7 +202,7 @@ func toss(peer: int,kind: String,index: int,dir: Vector2) -> bool:
 				continue
 		at = point
 		break
-	account(peer).change(kind,index,-1)
+	debit(peer,kind,index,slot)
 	spawn(kind,index,at,area,0,peer)
 	return true
 
@@ -214,9 +221,19 @@ func land(uid: int,kind: String,index: int,at: Vector2,area: int,owner_id: int,g
 	if uid<=last_id:
 		return
 	last_id = uid
+	create_drop(uid,kind,index,at,area,owner_id,giver,contents,false)
+
+# The loaded inventory already reflects the original debit.
+func place_saved(kind: String,index: int,at: Vector2,area: int,owner_id: int,giver: int,contents: Array,saved_id: int=0):
+	var uid := saved_id if saved_id>0 else last_id+1
+	last_id = maxi(last_id,uid)
+	next_id = last_id+1
+	create_drop(uid,kind,index,at,area,owner_id,giver,contents,true)
+
+func create_drop(uid: int,kind: String,index: int,at: Vector2,area: int,owner_id: int,giver: int,contents: Array,restored: bool):
 	var obj
 	if kind=="death":
-		if multiplayer.is_server() or owner_id==multiplayer.get_unique_id():
+		if not restored and (multiplayer.is_server() or owner_id==multiplayer.get_unique_id()):
 			account(owner_id).apply_loot(contents,-1)
 		obj = game.DeathBag.instantiate()
 		obj.contents = contents.duplicate(true)

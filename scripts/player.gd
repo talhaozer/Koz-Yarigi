@@ -517,7 +517,7 @@ func heal(amount: float) -> float:
 	return gained
 
 func choose(index: int):
-	if game.started or index==role or index<0 or index>=WEAPONS.size():
+	if (game.started and is_multiplayer_authority()) or index==role or index<0 or index>=WEAPONS.size():
 		return
 	if casting:
 		game.cancel_ultimate()

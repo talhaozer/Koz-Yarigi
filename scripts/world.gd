@@ -77,6 +77,7 @@ var home_actors: Node2D
 var home_effects: Node2D
 
 func _ready():
+	SaveManager.attach(self)
 	home_actors = actors
 	home_effects = effects
 	inventory.restored.connect(quests.refresh_health.bind(player))
@@ -142,13 +143,8 @@ func _ready():
 	curtain.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	layer.add_child(curtain)
 	player.refresh_pose()
-	if get_tree().has_meta("retry_role"):
-		var previous: int = get_tree().get_meta("retry_role")
-		get_tree().remove_meta("retry_role")
-		begin(previous)
-	else:
-		hud.set_menu(Hud.Menu.SELECT)
-		print("Köz Yarığı v16 • Karanlık Mahzen • karakter seçimi hazır")
+	hud.set_menu(Hud.Menu.SELECT)
+	print("Köz Yarığı v19 • kayıt menüsü hazır")
 
 func begin(index: int):
 	if started:
@@ -197,6 +193,9 @@ func near_npc():
 func drop_relic(id: int,at: Vector2,area: int=region()):
 	if id<0:
 		return
+	if NetworkManager.hosting:
+		drops.relic(id,RECOVERY if area==2 else at,0 if area==2 else area,0)
+		return
 	var item := RelicDrop.new()
 	item.id = id
 	item.game = self
@@ -233,8 +232,10 @@ func spawn_xp(amount: int,at: Vector2,seed_value: int=-1,area: int=region(),firs
 		orb.region = area
 		orb.owner_peer = owner_id
 		orb.visible = owner_id==0 or owner_id==multiplayer.get_unique_id()
-		if coop.active:
-			orb.net_id = first_id+i
+		if coop.active or NetworkManager.hosting:
+			orb.net_id = first_id+i if coop.active else coop.next_orb
+			if not coop.active:
+				coop.next_orb += 1
 			coop.orbs[orb.net_id] = orb
 		if area==2 or coop.active:
 			orb.process_mode = Node.PROCESS_MODE_PAUSABLE
@@ -265,7 +266,10 @@ var xp_label: Label
 var xp_elapsed := 0.0
 
 func gain_xp(amount: int,at: Vector2):
+	var previous := stats.level
 	stats.gain(amount)
+	if stats.level>previous:
+		SaveManager.autosave()
 	if not is_instance_valid(xp_label) or xp_elapsed>0.27:
 		xp_total = 0
 		xp_elapsed = 0
@@ -278,7 +282,8 @@ func gain_xp(amount: int,at: Vector2):
 func show_upgrade():
 	if player.hp<=0 or stats.pending<=0 or ended or locked or won or hud.menu==Hud.Menu.LEVEL:
 		return
-	stats.offer(player.role)
+	if stats.options.is_empty():
+		stats.offer(player.role)
 	sound.play("level")
 	hud.set_menu(Hud.Menu.LEVEL)
 
@@ -543,15 +548,11 @@ func _unhandled_input(event):
 		restart()
 
 func restart():
-	if coop.active:
-		NetworkManager.leave()
-		return
-	if not locked and (ended or won or get_tree().paused):
-		get_tree().set_meta("retry_role",player.role)
-		reset_world()
+	if not locked and (ended or won):
+		SaveManager.return_to_menu()
 
 func reset_world():
-	if coop.active:
+	if NetworkManager.running:
 		NetworkManager.leave()
 		return
 	locked = true
@@ -639,7 +640,7 @@ func clear_attacks():
 # Hidden maps use a separate wall layer while the host simulates a teammate.
 # Local projectiles and movement only query the visible map's collision layers.
 func configure_foe(foe):
-	if not coop.active:
+	if not coop.active and not NetworkManager.hosting:
 		return
 	var area: int = foe.camp.region()
 	var here := area==region()
@@ -649,9 +650,10 @@ func configure_foe(foe):
 	foe.collision_mask = 1 if here else 16
 
 func sync_simulation():
-	if not coop.active:
+	if not coop.active and not NetworkManager.hosting:
 		return
-	coop.partner.visible = coop.remote_region==region() and not coop.remote_down and coop.traveling.is_empty()
+	if coop.active:
+		coop.partner.visible = coop.remote_region==region() and not coop.remote_down and coop.traveling.is_empty()
 	for i in 3:
 		var floor_node = [jungle,crypt,dungeon][i]
 		if not is_instance_valid(floor_node):
@@ -777,7 +779,7 @@ func select_room(area: int,spawn: Vector2):
 	player.reparent(actors)
 	if coop.active:
 		coop.partner.reparent(actors)
-		sync_simulation()
+	sync_simulation()
 	player.position = spawn
 	player.process_mode = Node.PROCESS_MODE_INHERIT
 	player.refresh_pose()
@@ -798,6 +800,7 @@ func unlock():
 	player.immunity = maxf(player.immunity,0.85)
 	curtain.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	locked = false
+	SaveManager.autosave()
 
 func dragon_shock(at: Vector2,force: float):
 	if coop.active and multiplayer.is_server():
@@ -843,4 +846,5 @@ func dragon_down(at: Vector2):
 func victory():
 	locked = false
 	won = true
+	SaveManager.autosave()
 	hud.queue_redraw()

@@ -4,23 +4,56 @@ signal restored
 
 # Each local world owns one inventory. Only JSON primitives belong here.
 # Armor IDs stay in owned while equipped. They never appear twice in the bag.
-const PART = [0,1,2,3,3]
-const MAT = [0,1,2,3,0]
+# Keep the original five IDs stable. Both hands accept the same ring type.
+const RING = 4
+const PART = [0,1,2,3,3, RING,RING, 1,2, 0,1,3]
+const MAT = [0,1,2,3,0, 2,3, 0,0, 2,2,2]
 const SLOTS = ["Kafa","Gövde","Bacak","Ayak","Sol yüzük","Sağ yüzük"]
 var inventory_data := {
 	"version": 1,
 	"bag": [0,0,0,0],
-	"owned": [false,false,false,false,false],
+	"owned": [false,false,false,false,false,false,false,false,false,false,false,false],
 	"worn": [-1,-1,-1,-1,-1,-1],
 	"books": [false,false,false,false,false,false,false,false],
 	"gems": [0,0,0,0]
 }
 
-func conflict(id: int, worn: Array) -> bool:
-	for old in worn:
-		if old>=0 and PART[old]!=PART[id] and MAT[old]==MAT[id]:
-			return true
-	return false
+static func fits(id: int,slot: int) -> bool:
+	if id<0 or id>=PART.size() or slot<0 or slot>=SLOTS.size():
+		return false
+	return PART[id]==(RING if slot>=RING else slot)
+
+func preferred_slot(id: int) -> int:
+	if not valid("owned",id):
+		return -1
+	if PART[id]==RING and inventory_data.worn[4]!=-1 and inventory_data.worn[5]==-1:
+		return 5
+	return PART[id]
+
+# Destination -1 returns the item to the bag. A move between hands
+# exchanges their contents. All other replacements go back to the bag.
+func place(id: int,destination: int) -> bool:
+	if not valid("owned",id) or not inventory_data.owned[id]:
+		return false
+	var worn: Array = inventory_data.worn
+	var source := worn.find(id)
+	if destination==source or (destination!=-1 and not fits(id,destination)):
+		return false
+	if source>=0:
+		worn[source] = -1 if destination==-1 else worn[destination]
+	if destination>=0:
+		worn[destination] = id
+	return true
+
+func can_discard(kind: String,id: int,slot: int) -> bool:
+	if slot==-1:
+		return can_give(kind,id)
+	return kind=="owned" and fits(id,slot) and inventory_data.owned[id] and inventory_data.worn[slot]==id
+
+func debit(kind: String,id: int,slot: int):
+	if slot>=0:
+		inventory_data.worn[slot] = -1
+	change(kind,id,-1)
 
 func entries() -> Array:
 	var result := []
@@ -88,7 +121,9 @@ func restore(data: Dictionary) -> bool:
 		return false
 	var next := {"version":1}
 	for key in ["bag","books","gems","owned","worn"]:
-		if not data.get(key) is Array or data[key].size()!=inventory_data[key].size():
+		if not data.get(key) is Array:
+			return false
+		if data[key].size()!=inventory_data[key].size() and not (key=="owned" and data[key].size()==5):
 			return false
 		next[key] = []
 		for value in data[key]:
@@ -102,12 +137,11 @@ func restore(data: Dictionary) -> bool:
 				if value<(-1 if key=="worn" else 0) or value>2147483647:
 					return false
 				next[key].append(int(value))
+	while next.owned.size()<PART.size():
+		next.owned.append(false)
 	for slot in next.worn.size():
 		var id: int = next.worn[slot]
-		if id!=-1 and (id>=PART.size() or PART[id]!=slot or not next.owned[id]):
-			return false
-	for id in next.worn:
-		if id>=0 and conflict(id,next.worn):
+		if id!=-1 and (not fits(id,slot) or not next.owned[id] or next.worn.count(id)!=1):
 			return false
 	inventory_data = next
 	restored.emit()

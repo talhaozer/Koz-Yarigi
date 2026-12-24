@@ -100,6 +100,7 @@ func add_voice(mix: PackedFloat32Array,p: Array):
 func play(key: String):
 	if not active.has(key):
 		var voice := AudioStreamPlayer.new()
+		voice.bus = "SFX"
 		voice.stream = bank[key]
 		voice.max_polyphony = 5 if key in ["xp","slash","bow"] else 1
 		if key in ["level","drink","trade","equip","quest","xp"]:

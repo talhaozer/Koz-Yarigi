@@ -23,27 +23,13 @@ var talk_button: Button
 var speaker := 0
 var responses := []
 var selected := 0
-var start_button: Button
-var address := LineEdit.new()
-var host_button: Button
-var join_button: Button
-var cancel_button: Button
-var menu_button: Button
+var front = preload("res://scripts/front_menu.gd").new()
 var loot_button: Button
 var close_button: Button
 var upgrades := []
 const Land = preload("res://scripts/jungle.gd")
 const NAMES = ["Savaşçı","Büyücü","Okçu","Cellat"]
 var menu := Menu.CLOSED
-var resume_button: Button
-var reset_button: Button
-var cards: Array[Button] = []
-var full_button: Button
-var window_button: Button
-var last_mode := -1
-var restore_window := false
-var restore_deadline := 0
-const WINDOW_SIZE := Vector2i(1152,648)
 
 func _ready():
 	process_mode = Node.PROCESS_MODE_ALWAYS
@@ -65,7 +51,7 @@ func _ready():
 	portrait.size = Vector2(28,28)
 	portrait.texture = faces[game.player.role]
 	add_child(portrait)
-	retry.text = "Yeniden başla  [R]"
+	retry.text = "Ana menü  [R]"
 	retry.position = Vector2(175,154)
 	retry.size = Vector2(130,25)
 	retry.add_theme_font_size_override("font_size",11)
@@ -79,37 +65,7 @@ func _ready():
 	add_child(retry)
 	enter_button = button("Gir",Rect2(218,5,44,20),game.enter_arena)
 	return_button = button("Ormana dön",Rect2(160,138,160,25),game.leave_arena)
-	victory_restart = button("Yeniden Başlat",Rect2(160,169,160,25),game.restart)
-	resume_button = button("Devam Et",Rect2(166,116,148,24),close_menu)
-	reset_button = button("Yeniden Başlat",Rect2(166,146,148,24),game.restart)
-	full_button = button("Tam Ekran",Rect2(144,88,92,22),change_mode.bind(true))
-	window_button = button("Pencereli",Rect2(244,88,92,22),change_mode.bind(false))
-	for b in [full_button,window_button]:
-		b.add_theme_font_size_override("font_size",10)
-	sync_mode()
-	start_button = button("Tek Oyunculu Başla",Rect2(15,219,137,26),start_run)
-	host_button = button("Oda Kur",Rect2(290,219,84,26),open_room)
-	join_button = button("Odaya Katıl",Rect2(380,219,85,26),join_room)
-	cancel_button = button("İptal",Rect2(380,219,85,26),NetworkManager.leave)
-	for b in [host_button,join_button]:
-		highlight(b,false)
-	address.name = "IP"
-	address.text = "127.0.0.1"
-	address.placeholder_text = "IP adresi"
-	address.alignment = HORIZONTAL_ALIGNMENT_CENTER
-	address.max_length = 45
-	address.add_theme_font_size_override("font_size",11)
-	address.position = Vector2(168,219)
-	address.size = Vector2(116,26)
-	address.process_mode = Node.PROCESS_MODE_ALWAYS
-	address.text_submitted.connect(func(_value): join_room())
-	add_child(address)
-	NetworkManager.status_changed.connect(refresh_lobby)
-	highlight(start_button,true)
-	for b in [start_button,host_button,join_button,cancel_button]:
-		b.add_theme_font_size_override("font_size",10)
-		b.size = Vector2(137 if b==start_button else (84 if b==host_button else 85),26)
-	menu_button = button("Ana Menüye Dön",Rect2(166,176,148,24),game.reset_world)
+	victory_restart = button("Ana Menüye Dön",Rect2(160,169,160,25),game.restart)
 	loot_button = button("Aç  [F]",Rect2(0,0,54,20),game.interact)
 	close_button = button("Kapat  [Tab]",Rect2(182,231,116,21),close_menu)
 	close_button.add_theme_font_size_override("font_size",9)
@@ -121,36 +77,7 @@ func _ready():
 		responses.append(button("",Rect2(95,102+i*26,290,22),respond.bind(i)))
 	for i in 3:
 		upgrades.append(tile(Rect2(42+i*134,91,128,101),pick.bind(i)))
-	for i in 4:
-		var card := button("",Rect2(15+114*i,39,108,157),select_class.bind(i))
-		card.flat = true
-		for state in ["normal","hover","pressed","focus"]:
-			card.add_theme_stylebox_override(state,StyleBoxEmpty.new())
-		card.mouse_entered.connect(queue_redraw)
-		card.mouse_exited.connect(queue_redraw)
-		cards.append(card)
-
-func open_room():
-	if menu==Menu.SELECT:
-		NetworkManager.host(selected)
-
-func join_room():
-	if menu==Menu.SELECT:
-		address.release_focus()
-		NetworkManager.join(address.text,selected)
-
-func refresh_lobby():
-	var lobby := menu==Menu.SELECT
-	var waiting := NetworkManager.peer!=null
-	address.visible = lobby
-	address.editable = not waiting
-	host_button.visible = lobby and not waiting
-	join_button.visible = host_button.visible
-	cancel_button.visible = lobby and waiting
-	start_button.disabled = waiting
-	for card in cards:
-		card.disabled = waiting
-	queue_redraw()
+	add_child(front)
 
 func tile(rect: Rect2,action: Callable) -> Button:
 	var b := button("",rect,action)
@@ -175,43 +102,6 @@ func button(title: String,rect: Rect2,callback: Callable) -> Button:
 	b.hide()
 	add_child(b)
 	return b
-
-func highlight(b: Button,selected: bool):
-	for state in ["normal","hover","pressed"]:
-		var style := StyleBoxFlat.new()
-		var hot: bool = state!="normal"
-		style.bg_color = (Color("ffe092") if hot else GOLD) if selected else (Color("633950") if hot else Color("281a31"))
-		style.border_color = WHITE if selected else Color("a96b66")
-		style.set_border_width_all(2)
-		b.add_theme_stylebox_override(state,style)
-	for key in ["font_color","font_hover_color","font_pressed_color","font_hover_pressed_color"]:
-		b.add_theme_color_override(key,INK if selected else WHITE)
-
-func sync_mode():
-	var mode := DisplayServer.window_get_mode()
-	if mode==last_mode:
-		return
-	last_mode = mode
-	var full := mode in [DisplayServer.WINDOW_MODE_FULLSCREEN,DisplayServer.WINDOW_MODE_EXCLUSIVE_FULLSCREEN]
-	highlight(full_button,full)
-	highlight(window_button,not full)
-
-func change_mode(full: bool):
-	restore_window = not full
-	if full:
-		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
-	else:
-		# macOS can finish leaving fullscreen several frames later.
-		restore_deadline = Time.get_ticks_msec()+3000
-		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED)
-		if DisplayServer.window_get_mode()==DisplayServer.WINDOW_MODE_WINDOWED:
-			center_window()
-	sync_mode()
-
-func center_window():
-	DisplayServer.window_set_size(WINDOW_SIZE)
-	get_window().move_to_center()
-	restore_window = false
 
 func talk():
 	var npc = game.near_npc()
@@ -260,22 +150,11 @@ func _process(_delta):
 		loot_button.position = chest.get_global_transform_with_canvas().origin-Vector2(27,46)
 	return_button.visible = game.won and not game.locked
 	victory_restart.visible = return_button.visible
-	if restore_window:
-		if DisplayServer.window_get_mode()==DisplayServer.WINDOW_MODE_WINDOWED:
-			center_window()
-		elif Time.get_ticks_msec()>restore_deadline:
-			restore_window = false
-	if menu==Menu.PAUSE:
-		sync_mode()
 
 func _input(event):
-	if menu==Menu.SELECT:
-		if event.is_action_pressed("pause") and NetworkManager.peer:
-			NetworkManager.leave()
-			get_viewport().set_input_as_handled()
-			return
-		if address.has_focus() or NetworkManager.peer:
-			return
+	if front.visible:
+		front.handle(event)
+		return
 	if game.ended or game.locked or game.won:
 		return
 	if game.coop.active and game.player.hp<=0 and not event.is_action_pressed("pause"):
@@ -296,19 +175,13 @@ func _input(event):
 		close_menu()
 		get_viewport().set_input_as_handled()
 		return
-	if menu==Menu.SELECT or menu==Menu.LEVEL:
-		if menu==Menu.SELECT and event.is_action_pressed("ui_accept"):
-			start_run()
-		else:
-			for i in 4:
-				if event.is_action_pressed("card_"+str(i+1)):
-					if menu==Menu.SELECT:
-						select_class(i)
-					elif i<game.stats.options.size():
-						pick(i)
-					get_viewport().set_input_as_handled()
-					return
-			return
+	if menu==Menu.LEVEL:
+		for i in game.stats.options.size():
+			if event.is_action_pressed("card_"+str(i+1)):
+				pick(i)
+				get_viewport().set_input_as_handled()
+				return
+		return
 	elif event.is_action_pressed("pause"):
 		set_menu(Menu.PAUSE if menu==Menu.CLOSED else Menu.CLOSED)
 	elif event.is_action_pressed("inventory") and menu in [Menu.CLOSED,Menu.BAG]:
@@ -317,21 +190,11 @@ func _input(event):
 		return
 	get_viewport().set_input_as_handled()
 
-func select_class(index: int):
-	if menu==Menu.SELECT and not NetworkManager.peer:
-		address.release_focus()
-		selected = index
-		queue_redraw()
-
-func start_run():
-	if menu==Menu.SELECT and not NetworkManager.peer:
-		game.begin(selected)
-		portrait.texture = faces[selected]
-
 func pick(index: int):
 	if menu!=Menu.LEVEL:
 		return
 	game.stats.upgrade(index,game.player)
+	SaveManager.autosave()
 	close_menu()
 	if game.stats.pending>0:
 		game.show_upgrade()
@@ -345,14 +208,16 @@ func set_menu(next: int):
 	game.player.buffered = 0
 	game.player.wait_release = Input.is_action_pressed("attack")
 	get_tree().paused = menu!=Menu.CLOSED and not game.coop.active
-	refresh_lobby()
-	if game.coop.active:
-		if menu!=Menu.CLOSED and game.player.charging:
-			game.player.interrupt_attack()
-		retry.text = "Ana menü  [R]"
-		victory_restart.text = "Odadan Ayrıl"
-		menu_button.text = "Odadan Ayrıl"
-	start_button.visible = menu==Menu.SELECT
+	if menu==Menu.SELECT:
+		front.show_slots()
+	elif menu==Menu.PAUSE:
+		front.show_page(front.Page.PAUSE)
+	else:
+		if front.visible:
+			SaveManager.flush_settings()
+		front.hide()
+	if game.coop.active and menu!=Menu.CLOSED and game.player.charging:
+		game.player.interrupt_attack()
 	close_button.visible = menu==Menu.TALK
 	close_button.text = "Kapat  [Esc]"
 	talk_button.hide()
@@ -361,21 +226,12 @@ func set_menu(next: int):
 	if menu==Menu.BAG:
 		game.quests.note = ""
 		inventory_view.open()
-	menu_button.visible = menu==Menu.PAUSE
 	enter_button.hide()
 	loot_button.hide()
 	for i in 3:
 		upgrades[i].visible = menu==Menu.LEVEL and i<game.stats.options.size()
 		if upgrades[i].visible:
 			upgrades[i].position.x = 240-0.5*(game.stats.options.size()*134-6)+134*i
-	resume_button.visible = menu==Menu.PAUSE
-	reset_button.visible = menu==Menu.PAUSE and not game.coop.active
-	full_button.visible = menu==Menu.PAUSE
-	window_button.visible = menu==Menu.PAUSE
-	if menu==Menu.PAUSE:
-		sync_mode()
-	for card in cards:
-		card.visible = menu==Menu.SELECT
 	queue_redraw()
 
 func draw_menu():
@@ -386,66 +242,6 @@ func draw_menu():
 	if menu==Menu.LEVEL:
 		draw_level()
 		return
-	if menu==Menu.PAUSE:
-		panel(Rect2(122,36,236,198),GOLD)
-		words(Vector2(122,61),"CO-OP" if game.coop.active else "DURAKLATILDI",16,GOLD,236)
-		words(Vector2(122,80),"Görüntü Modu",11,WHITE,236)
-		if game.coop.active:
-			words(Vector2(122,161),"Oyun devam ediyor.",10,GOLD,236)
-		words(Vector2(122,219),"ESC   Devam et",10,WHITE,236)
-		return
-	words(Vector2(0,25),"KÖZ YARIĞI",20,GOLD,480)
-	words(Vector2(334,23),"1 – 4   Karakter seç",10,Color("ade8ca"),132)
-	for x in [157,323]:
-		draw_set_transform(Vector2(x,21),PI/4)
-		draw_rect(Rect2(-3,-3,6,6),GOLD)
-		draw_set_transform(Vector2.ZERO)
-	var names := ["[1] Savaşçı","[2] Büyücü","[3] Okçu","[4] Cellat"]
-	var roles := ["Kılıç","Asa","Uzun yay","Tırpan  •  +5 can"]
-	var first := ["Q  Atılma","Menzilli büyü","Q  Alevli ok","Q  Gölge Adımı"]
-	var second := ["E  Alevli kılıç","E  Enerji dalgası","E  Yay tareti","E  Dönüş"]
-	var supers := ["R  Yıldız kesimi","R  Mavi ışın","R  Ok yağmuru","R  Kasırga"]
-	for i in cards.size():
-		var x := 15+i*114
-		var accent: Color = ACCENTS[i]
-		var active: bool = selected==i
-		var hover := cards[i].get_rect().has_point(get_local_mouse_position())
-		draw_set_transform(Vector2.ZERO)
-		panel(cards[i].get_rect(),WHITE if hover else (accent if active else Color("416360")))
-		draw_set_transform(Vector2(0,-17))
-		words(Vector2(x,74),names[i],12,accent,108)
-		var sprite := portraits[i]
-		var h := sprite.get_height()*2
-		draw_circle(Vector2(x+54,105),24,Color(accent,0.11))
-		draw_rect(Rect2(x+28,125,50,4),INK)
-		draw_texture_rect(sprite,Rect2(x+28,127-h,sprite.get_width()*2,h),false)
-		if i==2:
-			draw_texture_rect(Ranger.bow(),Rect2(x+61,88,18,38),false)
-			draw_line(Vector2(x+62,89),Vector2(x+62,125),WHITE,1)
-			draw_texture(Ranger.arrow(false),Vector2(x+61,105))
-		elif i==3:
-			draw_set_transform(Vector2(x+60,102),-1.21,Vector2.ONE*0.87)
-			draw_texture(Art.weapon(1),Vector2(-5,-20))
-			draw_set_transform(Vector2.ZERO)
-		else:
-			draw_set_transform(Vector2(x+56,103),-0.95,Vector2.ONE*1.15)
-			draw_texture(Art.weapon(0 if i==0 else 2),Vector2(0,-4))
-			draw_set_transform(Vector2.ZERO)
-		draw_set_transform(Vector2(0,-17))
-		words(Vector2(x,142),roles[i],10,accent,108)
-		words(Vector2(x,157),first[i],10,WHITE,108)
-		words(Vector2(x,171),second[i],10,WHITE,108)
-		words(Vector2(x,185),supers[i],10,WHITE,108)
-		draw_rect(Rect2(x+8,190,92,17),Color(accent,0.24 if active or hover else 0.06))
-		words(Vector2(x,202),"SEÇİLİ" if active else "SEÇ",10,accent,108)
-	draw_set_transform(Vector2.ZERO)
-	panel(Rect2(162,202,308,48),Color("407569"))
-	words(Vector2(168,215),"IP ADRESİ",9,Color("95e8ce"),116)
-	words(Vector2(287,215),"CO-OP   •   2 KİŞİ   •   UDP 7777",9,Color("95e8ce"),178)
-	words(Vector2(15,214),"TEK OYUNCU   •   ENTER",9,GOLD,137)
-	if NetworkManager.peer:
-		words(Vector2(289,236),"Bekleniyor",10,GOLD,86)
-	words(Vector2(0,264),NetworkManager.status if NetworkManager.status!="" else "Aynı bilgisayarda ikinci pencere için 127.0.0.1 kullan.",10,WHITE,480)
 
 func panel(rect: Rect2,edge: Color):
 	draw_rect(rect.grow(2),INK)
@@ -641,7 +437,6 @@ func _draw():
 		return
 	if menu==Menu.SELECT:
 		portrait.hide()
-		draw_menu()
 		return
 	var screen_pos: Vector2 = hero.get_global_transform_with_canvas().origin
 	var bar_near := false
@@ -759,7 +554,7 @@ func _draw():
 		panel(Rect2(125,65,230,143),GOLD)
 		words(Vector2(125,101),"Boss Yenildi!",22,GOLD,230)
 		words(Vector2(125,122),"Köz Kanat düştü",11,WHITE,230)
-	elif menu!=Menu.CLOSED:
+	elif menu not in [Menu.CLOSED,Menu.PAUSE]:
 		draw_menu()
 	elif game.ended:
 		draw_rect(Rect2(0,0,480,270),Color("120c20c9"))
