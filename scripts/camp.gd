@@ -56,6 +56,8 @@ func alert():
 	strike_grace = 1.7
 
 func lost(foe):
+	if not fighters.has(foe):
+		return
 	fighters.erase(foe)
 	game.coop.foes.erase(foe.net_id)
 	if multiplayer.is_server():
@@ -69,7 +71,7 @@ func lost(foe):
 			game.reward_relic(game.quests.roll_gem(),foe.position)
 	if fighters.is_empty():
 		engaged = false
-		cooldown = RESPAWN if kind!=4 and not dark else 0.0
+		cooldown = 0.0 if dark else RESPAWN
 		if kind==4:
 			game.quests.slain = true
 		elif not dark:
@@ -80,7 +82,7 @@ func lost(foe):
 func _physics_process(delta):
 	if fighters.is_empty() and dark:
 		return
-	if game.ended or game.frozen(region()) or (kind==4 and game.quests.slain):
+	if game.ended or game.frozen(region()):
 		return
 	if not multiplayer.is_server():
 		if cooldown>0:

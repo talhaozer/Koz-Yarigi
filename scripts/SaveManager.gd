@@ -2,10 +2,7 @@ extends Node
 
 const Codec = preload("res://scripts/save_codec.gd")
 const DIRECTORY = "user://saves"
-const SETTINGS = "user://settings.json"
-const WINDOW_SIZE = Vector2i(1152,648)
 const VERSION = 1
-var settings := {"master":100,"sfx":100,"fullscreen":false}
 var game
 var slot := 0
 var baseline := ""
@@ -20,24 +17,10 @@ var deadline := 0
 var serial := 0
 var waiting := 0
 var next_sample := 0
-var resizing := 0
-var settings_dirty := false
-var settings_deadline := 0
 var failure := ""
 
 func _ready():
 	process_mode = Node.PROCESS_MODE_ALWAYS
-	if AudioServer.get_bus_index("SFX")<0:
-		AudioServer.add_bus()
-		AudioServer.set_bus_name(AudioServer.bus_count-1,"SFX")
-		AudioServer.set_bus_send(AudioServer.bus_count-1,"Master")
-	var saved := Codec.dict(JSON.parse_string(read_text(SETTINGS)) if FileAccess.file_exists(SETTINGS) else {})
-	for key in ["master","sfx"]:
-		settings[key] = Codec.amount(saved.get(key,100),100)
-		apply_audio(key)
-	settings.fullscreen = saved.get("fullscreen",false)==true
-	if settings.fullscreen:
-		display(true)
 
 func attach(world):
 	game = world
@@ -77,6 +60,8 @@ func read_slot(index: int) -> Dictionary:
 		var row := Codec.dict(obj.get(key))
 		if row.get("character") not in Codec.ROLES:
 			return {"error":"Bilinmeyen karakter"}
+		# Migrate both profiles before solo play can change the shared counters.
+		Codec.upgrade_profile(row,obj.world)
 	return obj
 
 func select(index: int,expected: Dictionary) -> bool:
@@ -109,41 +94,6 @@ func atomic_write(path: String,value: String) -> bool:
 		return true
 	DirAccess.remove_absolute(tmp)
 	return false
-
-func apply_audio(key: String):
-	var bus := AudioServer.get_bus_index("Master" if key=="master" else "SFX")
-	var gain: float = settings[key]/100.0
-	AudioServer.set_bus_mute(bus,gain<=0)
-	AudioServer.set_bus_volume_db(bus,linear_to_db(maxf(gain,0.0001)))
-
-func set_option(key: String,value):
-	if key=="fullscreen":
-		if not display(value):
-			return
-		settings[key] = value
-	else:
-		settings[key] = clampi(roundi(value),0,100)
-		apply_audio(key)
-	settings_dirty = true
-	settings_deadline = Time.get_ticks_msec()+180
-
-func flush_settings():
-	if settings_dirty:
-		settings_dirty = false
-		if not atomic_write(SETTINGS,JSON.stringify(settings,"  ")):
-			notify("Ayarlar kaydedilemedi")
-
-func display(full: bool) -> bool:
-	if DisplayServer.get_name()=="headless" or get_window().is_embedded() or OS.get_cmdline_args().has("--wid"):
-		notify("Tam ekran için oyunu ayrı pencerede aç.")
-		return false
-	resizing = 0
-	if full:
-		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
-	else:
-		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED)
-		resizing = Time.get_ticks_msec()+3000
-	return true
 
 func notify(message: String):
 	if is_instance_valid(game) and game.is_inside_tree():
@@ -183,6 +133,7 @@ func resume_world():
 		if host:
 			Codec.read_inventory(game.drops.guest,Codec.dict(other.get("inventory_data")))
 			Codec.read_personal(game.drops.guest_quests,Codec.dict(other.get("quests")))
+			game.drops.guest_quests.kills = Codec.amount(other.get("kills"))
 			game.drops.guest_quests.contracts = game.quests.contracts.duplicate(true)
 		net.remote_region = there
 		net.partner.current_zone = game.ZONES[there]
@@ -192,6 +143,7 @@ func resume_world():
 		net.partner.hp = clampf(Codec.number(other.get("hp"),net.partner.max_health),0.001,net.partner.max_health)
 		net.goal = safe_position(other,there,net.goal)
 		net.partner.position = net.goal
+		net.save_goal = net.goal
 	if not me.is_empty():
 		var spawn := safe_position(me,here,game.BASE)
 		if here!=0:
@@ -232,7 +184,6 @@ func request_save(leave: bool=false):
 	autosave()
 
 func return_to_menu():
-	flush_settings()
 	if not running() or exiting:
 		return
 	if game.coop.active and not multiplayer.is_server():
@@ -247,15 +198,6 @@ func return_to_menu():
 
 func _process(_delta):
 	var now := Time.get_ticks_msec()
-	if resizing!=0:
-		if DisplayServer.window_get_mode()==DisplayServer.WINDOW_MODE_WINDOWED:
-			DisplayServer.window_set_size(WINDOW_SIZE)
-			get_window().move_to_center()
-			resizing = 0
-		elif now>resizing:
-			resizing = 0
-	if settings_dirty and now>=settings_deadline:
-		flush_settings()
 	if not running() or writing:
 		return
 	if not multiplayer.is_server():
@@ -331,6 +273,7 @@ func client_record() -> Dictionary:
 	var net = game.coop
 	var row := cached_client.duplicate(true)
 	row.character = Codec.ROLES[net.partner.role]
+	row.kills = game.drops.guest_quests.kills
 	row.inventory_data = Codec.inventory(game.drops.guest)
 	var quest := Codec.dict(row.get("quests"))
 	var mirror := Codec.personal(game.drops.guest_quests)
@@ -339,7 +282,7 @@ func client_record() -> Dictionary:
 	row.quests = quest
 	if row.get("current_zone") not in game.ZONES or not row.has("position"):
 		row.current_zone = game.ZONES[net.remote_region]
-		row.position = Codec.point(net.goal)
+		row.position = Codec.point(net.save_goal)
 	if net.remote_down:
 		row.current_zone = "jungle"
 		row.position = Codec.point(game.BASE)
@@ -355,7 +298,7 @@ func store_guest(final_report: bool) -> bool:
 	# An unexpected disconnect has no final RPC. Use the faster pose channel
 	# for position and HP, and the host's item ledger for pending transactions.
 	if not final_report and not net.remote_down and not net.traveling.has(net.other_id):
-		cached_client.position = Codec.point(net.goal)
+		cached_client.position = Codec.point(net.save_goal)
 		cached_client.current_zone = game.ZONES[net.remote_region]
 		cached_client.hp = net.partner.hp
 		cached_client.max_health = net.partner.max_health
@@ -404,6 +347,3 @@ func commit() -> bool:
 func before_disconnect():
 	if running() and slot>0 and multiplayer.is_server() and not exiting:
 		commit()
-
-func _exit_tree():
-	flush_settings()

@@ -7,6 +7,7 @@ var partner
 var other_id := 0
 var zone := 0
 var goal := Vector2.ZERO
+var save_goal := Vector2.ZERO
 var direction := Vector2.DOWN
 var send_time := 0.0
 var world_time := 0.0
@@ -23,6 +24,7 @@ var zones := {}
 var kill_owner := 0
 var remote_down := false
 var local_credit := true
+var dot_kind := 0
 var remote_ult
 var remote_wave
 var remote_turret
@@ -179,6 +181,7 @@ func restore_partner():
 	partner.hp = clampf(row.get("hp",partner.max_health),0.001,partner.max_health)
 	goal = SaveManager.safe_position(row,remote_region,game.BASE)
 	partner.position = goal
+	save_goal = goal
 	game.get_tree().paused = false
 	game.sync_simulation()
 	game.hud.queue_redraw()
@@ -197,6 +200,7 @@ func position_pair():
 	game.player.position = center-offset
 	goal = center+offset
 	partner.position = goal
+	save_goal = goal
 	game.focus_point = game.player.position
 	if not game.in_arena:
 		game.camera.position = game.focus_point
@@ -239,8 +243,12 @@ func _process(delta):
 	if send_time<=0:
 		send_time = maxf(0,send_time+1.0/30)
 		sequence += 1
-		pose.rpc(zone,sequence,game.region(),p.position,p.facing,p.walking,p.mouse_heading(),p.pivot.rotation,p.hp,p.max_health,
-			p.shadow_time,p.flame_time,p.charging,p.tension,p.dash_time,p.body.modulate.a)
+		var gait: float = 0.0 if p.casting or p.dash_time>0 else p.walking
+		# The reliable cast replays every cut. A late pose must never pull the
+		# returning replica back to a vertex, even if the channels arrive out of order.
+		var at: Vector2 = p.save_position() if game.region()==remote_region else p.position
+		pose.rpc(zone,sequence,game.region(),at,p.facing,gait,p.mouse_heading(),p.pivot.rotation,p.hp,p.max_health,
+			p.shadow_time,p.flame_time,p.charging,p.tension,p.dash_time,p.body.modulate.a,p.save_position())
 	if multiplayer.is_server():
 		world_time -= delta
 		if world_time<=0:
@@ -251,21 +259,29 @@ func accepts(epoch: int) -> bool:
 	return active and NetworkManager.running and zone==epoch and not game.ended
 
 @rpc("any_peer","call_remote","unreliable_ordered",1)
-func pose(epoch: int,tick: int,area: int,at: Vector2,facing: Vector2,walking: float,aim: Vector2,rotation: float,hp: float,maximum: int,veil: float,fire: float,charging: bool,tension: float,dash: float,opacity: float):
+func pose(epoch: int,tick: int,area: int,at: Vector2,facing: Vector2,walking: float,aim: Vector2,rotation: float,hp: float,maximum: int,veil: float,fire: float,charging: bool,tension: float,dash: float,opacity: float,stable: Vector2):
 	if not accepts(epoch) or multiplayer.get_remote_sender_id()!=other_id or tick<=maxi(last_frame,down_tick) or area!=remote_region:
 		return
 	if not at.is_finite() or not facing.is_finite() or not aim.is_finite() or not is_finite(hp) or not is_finite(rotation) or not is_finite(walking):
 		return
 	if not is_finite(veil) or not is_finite(fire) or not is_finite(tension) or not is_finite(dash) or not is_finite(opacity):
 		return
+	if not stable.is_finite():
+		return
+	save_goal = stable
 	last_frame = tick
+	# Read movement from accepted poses, never from the interpolation tail.
+	# Walking time is zero during a dash or ultimate. No audio RPC is needed.
+	var travel := goal.distance_to(at)
+	var moving := walking>0 and dash<=0 and hp>0 and not remote_down and traveling.is_empty()
+	partner.track_steps(at,travel,moving)
 	goal = at
 	direction = Vector2.from_angle(rotation)
 	partner.remote_aim = aim
 	partner.max_health = clampi(maximum,1,10000)
 	if not remote_down and hp>0 and tick>down_tick:
 		partner.hp = clampf(hp,0.01,partner.max_health)
-	if partner.position.distance_to(at)>110:
+	if not (partner.casting and partner.slot==0) and partner.position.distance_to(at)>110:
 		partner.position = at
 	partner.body.modulate.a = clampf(opacity,0.0,1.0)
 	partner.shadow_time = clampf(veil,0,20)
@@ -316,6 +332,7 @@ func life(epoch: int,tick: int,area: int,hp: float,at: Vector2):
 	partner.hp = clampf(hp,0,partner.max_health)
 	partner.position = at
 	goal = at
+	save_goal = at
 	game.sync_simulation()
 	if remote_down:
 		cancel_remote()
@@ -351,10 +368,13 @@ func cue(key: String,at: Vector2,dir: Vector2,value: float=0.0):
 		action.rpc(zone,game.region(),key,at,dir,value)
 
 func cancel_remote():
+	partner.reset_steps()
 	if is_instance_valid(remote_ult):
-		remote_ult.done = true
-		remote_ult.queue_free()
-	partner.casting = false
+		remote_ult.cancel()
+	if partner.star_mask!=-1:
+		partner.end_ultimate()
+	else:
+		partner.casting = false
 	partner.interrupt_attack()
 	partner.end_shadow()
 
@@ -374,7 +394,7 @@ func action(epoch: int,area: int,key: String,at: Vector2,dir: Vector2,value: flo
 			if not p.casting:
 				p.interrupt_attack()
 				p.remote_aim = dir
-				p.attack()
+				p.attack(clampf(value,1.0,1.32))
 		"spin":
 			if p.reaper and not p.casting:
 				p.spin_cd = 0
@@ -382,11 +402,14 @@ func action(epoch: int,area: int,key: String,at: Vector2,dir: Vector2,value: flo
 				p.skill_e()
 		"ultimate":
 			cancel_remote()
-			p.position = at
+			p.global_position = at
 			p.remote_aim = dir
-			p.remote_range = clampf(value,0,112)
 			p.casting = true
 			remote_ult = game.Ultimate.new()
+			if p.slot==game.Ultimate.SWORD:
+				goal = p.position
+				save_goal = goal
+				remote_ult.aim_star(dir,value)
 			remote_ult.game = game
 			remote_ult.hero = p
 			remote_ult.kind = p.slot
@@ -427,6 +450,8 @@ func action(epoch: int,area: int,key: String,at: Vector2,dir: Vector2,value: flo
 			remote_turret.position = at
 			game.effects.add_child(remote_turret)
 		"dash","ignite","veil":
+			if key=="dash":
+				p.reset_steps()
 			game.sound.play(key)
 			game.burst(at,Color("a975ff") if key=="veil" else Color("ffb352") if key=="ignite" else Color("79daff"),12)
 
@@ -476,16 +501,21 @@ func request_hit(epoch: int,id: int,amount: float,dir: Vector2,push: float,ultim
 	last_hit[id] = samples
 	commit(target,id,amount,dir.limit_length(),clampf(push,-1,240),other_id,ultimate)
 
-func commit(target,id: int,amount: float,dir: Vector2,push: float,author: int,ultimate: bool):
-	if target.health<=0:
+func commit(target,id: int,amount: float,dir: Vector2,push: float,author: int,ultimate: bool,dot: int=0):
+	if not multiplayer.is_server() or target.health<=0:
 		return
-	revision += 1
 	var remaining := maxf(0,snappedf(target.health-amount,0.001))
-	resolve_hit.rpc(zone,revision,id,target.position,remaining,amount,dir,push,author,ultimate)
+	if dot==0 and remaining>0:
+		game.ailments.apply(target,author)
+	if active:
+		revision += 1
+		resolve_hit.rpc(zone,revision,id,target.position,remaining,amount,dir,push,author,ultimate,dot)
+	else:
+		resolve_hit(zone,0,id,target.position,remaining,amount,dir,push,author,ultimate,dot)
 
 @rpc("authority","call_local","reliable")
-func resolve_hit(epoch: int,rev: int,id: int,at: Vector2,hp: float,amount: float,dir: Vector2,push: float,author: int,ultimate: bool):
-	if not active or epoch!=zone or rev<=hit_revision:
+func resolve_hit(epoch: int,rev: int,id: int,at: Vector2,hp: float,amount: float,dir: Vector2,push: float,author: int,ultimate: bool,dot: int=0):
+	if (active and (epoch!=zone or rev<=hit_revision)) or (not active and not multiplayer.is_server()):
 		return
 	hit_revision = rev
 	var target = lookup(id)
@@ -499,15 +529,15 @@ func resolve_hit(epoch: int,rev: int,id: int,at: Vector2,hp: float,amount: float
 		target.position = at
 	resolving = true
 	kill_owner = 0
-	if hp<=0 and multiplayer.is_server():
+	if hp<=0 and active and multiplayer.is_server():
 		var pair := living(hit_region)
 		if pair.size()<2 or not close_enough(hit_region,pair[0].position,pair[1].position):
 			kill_owner = author
+	dot_kind = dot
 	target.apply_hit(amount,hp,dir,push)
+	dot_kind = 0
 	resolving = false
 	kill_owner = 0
-	if local_credit and game.player.reaper:
-		game.player.drain_hit()
 	game.dealing_ultimate = previous
 	local_credit = true
 
@@ -579,10 +609,11 @@ func broadcast_world():
 	for id in foes:
 		var f = foes[id]
 		if is_instance_valid(f) and f.camp.region()==remote_region and f.health>0:
-			rows.append_array(PackedFloat32Array([id,f.position.x,f.position.y,f.health,f.windup,float(f.body.flip_h),float(f.camp.engaged),float(f.player==game.player)]))
+			rows.append_array(PackedFloat32Array([id,f.position.x,f.position.y,f.health,f.windup,float(f.body.flip_h),float(f.camp.engaged),float(f.player==game.player),game.ailments.flags(f)]))
 	var boss_data := []
 	if remote_region==2 and is_instance_valid(game.boss) and game.boss.health>0:
 		boss_data = game.boss.snapshot()
+		boss_data.append(game.ailments.flags(game.boss))
 	state.rpc(zone,serial,revision,rows,boss_data)
 
 @rpc("authority","call_remote","unreliable_ordered",2)
@@ -590,10 +621,11 @@ func state(epoch: int,tick: int,rev: int,rows: PackedFloat32Array,boss_data: Arr
 	if not accepts(epoch) or tick<=last_world:
 		return
 	last_world = tick
-	for i in range(0,rows.size(),8):
+	for i in range(0,rows.size(),9):
 		var f = lookup(int(rows[i]))
 		if not is_instance_valid(f) or f.health<=0:
 			continue
+		game.ailments.paint(f,int(rows[i+8]))
 		f.goal = Vector2(rows[i+1],rows[i+2])
 		if rev==hit_revision:
 			f.health = rows[i+3]
@@ -603,6 +635,7 @@ func state(epoch: int,tick: int,rev: int,rows: PackedFloat32Array,boss_data: Arr
 		f.player = partner if rows[i+7]>0 else game.player
 	if not boss_data.is_empty() and game.in_arena and is_instance_valid(game.boss) and game.boss.health>0:
 		game.boss.mirror(boss_data,rev==hit_revision)
+		game.ailments.paint(game.boss,boss_data.back())
 
 @rpc("authority","call_remote","reliable")
 func repopulate(epoch: int,id: int):

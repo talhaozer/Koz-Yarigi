@@ -29,7 +29,6 @@ const Ranger = preload("res://scripts/ranger_art.gd")
 const DRAW_TIME = 1.2
 var game
 var remote_aim := Vector2.DOWN
-var remote_range := 80.0
 const Reaper = preload("res://scripts/reaper_art.gd")
 const SHADOW_TIME = 3.5
 const SHADOW_COOLDOWN = 11.0
@@ -48,6 +47,9 @@ var shadow_cd := 0.0
 var smoke: CPUParticles2D
 var energy := 0.0
 var casting := false
+var ult_start_position := Vector2.ZERO
+var star_mask := -1
+var star_z := 0
 var charging := false
 var tension := 0.0
 var charge_cd := 0.0
@@ -69,6 +71,11 @@ var facing := Vector2.DOWN
 var slot := 0
 var cooldown := 0.0
 var walking := 0.0
+const STRIDE := 27.0
+var step_voice := AudioStreamPlayer.new()
+var step_distance := 0.0
+var first_step := true
+var step_zone := ""
 var swing := false
 var aim := 0.0
 var previous := 0.0
@@ -86,6 +93,9 @@ var recoil := Vector2.ZERO
 @onready var body: Sprite2D = $Sprite2D
 
 func _ready():
+	step_voice.name = "Footsteps"
+	step_voice.bus = "SFX"
+	add_child(step_voice)
 	Art.glow(self,Vector2(0,-5),Color("ffb14c58"),82).z_index = -1
 	smoke = Art.sparks(self,Color("64319e"),48)
 	smoke.emitting = false
@@ -135,7 +145,8 @@ func rank(key: String) -> int:
 	return game.stats.rank(key)
 
 func scaled_damage(amount: float) -> float:
-	return snappedf(amount*(1.3 if game.stats.strength>0 else 1.0)*(1.15 if game.quests.finished else 1.0),0.001)
+	var gear: float = 1.0+game.inventory.total("damage")/100.0
+	return snappedf((amount+game.inventory.total("flat"))*gear*(1.3 if game.stats.strength>0 else 1.0)*(1.15 if game.quests.finished else 1.0),0.001)
 
 func basic_damage() -> float:
 	if archer:
@@ -150,12 +161,21 @@ func melee_range() -> float:
 	return REACH[slot]+(1.0*rank("reach") if reaper else 0)
 
 func life_per_hit() -> float:
-	return LIFESTEAL+0.5*rank("drain") if reaper else 0.0
+	return game.inventory.total("drain")+(LIFESTEAL+0.5*rank("drain") if reaper else 0.0)
+
+func cooldown_factor() -> float:
+	return 1.0-game.inventory.total("cdr")/100.0
+
+func attack_multiplier() -> float:
+	return 1.0+game.inventory.total("attack_pct")/100.0
 
 func wave_delay() -> float:
-	return maxf(0.8,5.0*pow(0.98,rank("haste")))
+	return maxf(0.8,5.0*pow(0.98,rank("haste"))*cooldown_factor())
 
 func action_delay() -> float:
+	return base_delay()/attack_multiplier()
+
+func base_delay() -> float:
 	if archer:
 		return maxf(0.21,DELAY[slot]/(1+rank("draw")*0.02))
 	if mage:
@@ -166,7 +186,7 @@ func speed_factor() -> float:
 	var factor := 1.3 if game.stats.haste>0 else 1.0
 	if hidden_from_enemies():
 		factor *= 1.35+0.01*rank("veil")
-	return factor*(93.0+3*rank("stride")+game.quests.speed())/93.0
+	return factor*(1.0+game.inventory.total("move_pct")/100.0)*(93.0+3*rank("stride")+game.quests.speed())/93.0
 
 func equip():
 	slot = WEAPONS[role]
@@ -247,7 +267,7 @@ func loose_arrow():
 	if charging:
 		game.shake = maxf(game.shake,1.0+2.8*tension)
 		game.burst(global_position+facing*16,Color("ff9936"),12)
-		charge_cd = 10.0
+		charge_cd = 10.0*cooldown_factor()
 		charging = false
 		cooldown = 0.24
 		swing = true
@@ -270,6 +290,7 @@ func skill_r():
 	if casting or energy<100:
 		return
 	interrupt_attack()
+	reset_steps()
 	energy = 0
 	casting = true
 	walking = 0
@@ -277,7 +298,24 @@ func skill_r():
 	velocity = Vector2.ZERO
 	game.start_ultimate(slot)
 
+func begin_star():
+	# The dash, if any, has already restored its own mask in interrupt_attack().
+	ult_start_position = position
+	star_mask = collision_mask
+	star_z = z_index
+	set_collision_mask_value(1,false)
+
+func save_position() -> Vector2:
+	return ult_start_position if star_mask!=-1 else position
+
 func end_ultimate():
+	if star_mask!=-1:
+		# Restore physics only at the safe origin, also on an interrupted cast.
+		position = ult_start_position
+		velocity = Vector2.ZERO
+		z_index = star_z
+		collision_mask = star_mask
+		star_mask = -1
 	casting = false
 	pivot.z_index = 0
 	recoil = Vector2.ZERO
@@ -289,7 +327,7 @@ func skill_e():
 	if archer:
 		if turret_cd<=0:
 			game.place_turret()
-			turret_cd = 12
+			turret_cd = 12*cooldown_factor()
 	elif mage:
 		if is_instance_valid(active_orb):
 			active_orb.triggered = true
@@ -305,7 +343,7 @@ func skill_e():
 		if is_multiplayer_authority():
 			game.coop.cue("spin",position,mouse_heading())
 		game.sound.play("spin")
-		spin_cd = 5.0
+		spin_cd = 5.0*cooldown_factor()
 		spinning = true
 		swing = true
 		buffered = 0
@@ -322,7 +360,7 @@ func skill_e():
 		motion.tween_method(relax,0.0,1.0,0.12)
 		motion.tween_callback(finish)
 	elif slot==0 and flame_cd<=0:
-		flame_cd = 5.0
+		flame_cd = 5.0*cooldown_factor()
 		game.coop.cue("ignite",position,facing)
 		game.sound.play("ignite")
 		flame_time = 3.0+0.1*rank("fire")
@@ -340,7 +378,7 @@ func end_shadow():
 func skill_q():
 	if reaper:
 		if shadow_cd<=0:
-			shadow_cd = SHADOW_COOLDOWN
+			shadow_cd = SHADOW_COOLDOWN*cooldown_factor()
 			game.coop.cue("veil",position,facing)
 			game.sound.play("veil")
 			shadow_time = SHADOW_TIME+0.1*rank("veil")
@@ -356,10 +394,11 @@ func skill_q():
 			pivot.z_index = 1
 			draw_bow(0)
 	elif not mage and slot==0 and dash_cd<=0:
+		reset_steps()
 		game.sound.play("dash")
 		dash_dir = mouse_heading()
 		game.coop.cue("dash",position,dash_dir)
-		dash_cd = 2.5
+		dash_cd = 2.5*cooldown_factor()
 		dash_mask = collision_mask
 		set_collision_mask_value(3,false)
 		hit_enemies.clear()
@@ -392,7 +431,7 @@ func afterimage(hot: bool=false):
 	var ghost := Sprite2D.new()
 	ghost.texture = body.texture
 	ghost.flip_h = body.flip_h
-	ghost.z_index = -1
+	ghost.z_index = z_index-1 if hot else -1
 	ghost.modulate = Color(1,0.26,0.06,0.9) if hot else Color(0.46,0.91,1,0.68)
 	get_parent().add_child(ghost)
 	ghost.global_position = body.global_position
@@ -417,6 +456,37 @@ func _unhandled_input(event):
 		skill_e()
 	if event.is_action_pressed("attack"):
 		buffered = 0.13
+
+func reset_steps():
+	step_distance = 0.0
+	first_step = true
+	if step_voice.playing:
+		step_voice.stop()
+
+func track_steps(at: Vector2,travel: float,moving: bool):
+	if step_zone!=current_zone:
+		reset_steps()
+		step_zone = current_zone
+	if not moving or travel<=0.001 or travel>STRIDE or casting or hp<=0 or game.locked or game.won:
+		step_distance = 0.0
+		first_step = true
+		return
+	var distance := -1.0
+	if self!=game.player:
+		if current_zone!=game.current_zone or not visible or game.player.hp<=0:
+			reset_steps()
+			return
+		distance = at.distance_to(game.player.position)
+	step_distance += travel
+	var threshold := STRIDE*0.44 if first_step else STRIDE
+	if step_distance<threshold:
+		return
+	step_distance -= threshold
+	first_step = false
+	var surface := "cave"
+	if current_zone=="jungle":
+		surface = "stone" if game.jungle.on_stone(at) else "grass"
+	game.sound.footstep(step_voice,surface,distance)
 
 func _physics_process(delta):
 	if not is_multiplayer_authority() or hp<=0:
@@ -488,6 +558,9 @@ func _physics_process(delta):
 			ghost_time = 0.026
 	recoil = recoil.move_toward(Vector2.ZERO,delta*720)
 	move_and_slide()
+	# Actual displacement projected onto input ignores idle knockback and walls.
+	var travel := (global_position-start).dot(axis.normalized())
+	track_steps(position,travel,not sliding and axis!=Vector2.ZERO)
 	if sliding:
 		damage_path(start,global_position)
 		if dash_time<=0:
@@ -531,10 +604,11 @@ func choose(index: int):
 func release_spell():
 	cast.emit(pivot.global_position,Vector2.from_angle(aim))
 
-func attack():
+func attack(rate: float=1.0):
 	facing = mouse_heading()
 	if is_multiplayer_authority():
-		game.coop.cue("basic",position,facing)
+		rate = attack_multiplier()
+		game.coop.cue("basic",position,facing,rate)
 	buffered = 0
 	swing = true
 	pivot.z_index = 1
@@ -542,6 +616,7 @@ func attack():
 	aim = facing.angle()
 	motion = create_tween().set_process_mode(Tween.TWEEN_PROCESS_PHYSICS)
 	var tw := motion
+	tw.set_speed_scale(rate)
 	if archer:
 		pivot.rotation = aim
 		tw.tween_method(draw_bow.bind(true),0.0,1.0,0.115).set_trans(Tween.TRANS_SINE)
@@ -580,13 +655,10 @@ func attack():
 func scythe_hit(target,amount: float,dir: Vector2,ultimate: bool=false):
 	if not reaper or target.health<=0 or hp<=0:
 		return
-	var before: float = target.health
 	if ultimate:
 		game.ultimate_hit(target,amount,dir)
 	else:
 		target.take_damage(amount,dir)
-	if not game.coop.active and target.health<before:
-		drain_hit()
 
 func drain_hit():
 	var gained := heal(life_per_hit())
@@ -642,6 +714,7 @@ func end_cut():
 	collider.disabled = true
 
 func stop_actions():
+	reset_steps()
 	end_shadow()
 	if casting:
 		game.cancel_ultimate()

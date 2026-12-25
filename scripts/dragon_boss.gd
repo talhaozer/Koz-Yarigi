@@ -79,8 +79,7 @@ func take_damage(amount: float,_dir: Vector2,_push: float=-1.0):
 	if game.coop.active:
 		game.coop.hit(self,amount,_dir,_push)
 		return
-	amount = player.scaled_damage(amount)
-	apply_hit(amount,maxf(0,snappedf(health-amount,0.001)),_dir,_push)
+	game.coop.commit(self,-1,player.scaled_damage(amount),_dir,_push,1,game.dealing_ultimate)
 
 func apply_hit(amount: float,hp: float,_dir: Vector2,_push: float):
 	health = hp

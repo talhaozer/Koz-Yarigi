@@ -29,6 +29,8 @@ func _ready():
 			tint = [Color("ff6553"),Color("ffb34a"),Color("79ff95"),Color("6bdbff")][item_id]
 		"owned":
 			sprite.texture = game.quests.icon(item_id)
+			if game.inventory.catalog_ring(item_id) or game.inventory.level(item_id)>0:
+				tint = game.hud.inventory_view.TINT[game.inventory.MAT[item_id]]
 		"heart":
 			sprite.texture = Art.icon(Art.HEART,"heart")
 			tint = Color("ff315a")
@@ -37,7 +39,17 @@ func _ready():
 	halo.show_behind_parent = true
 	sprite.material = Night.unlit()
 	add_child(sprite)
-	if kind=="gems":
+	if kind=="owned" and game.inventory.level(item_id)>0:
+		var badge := Label.new()
+		badge.text = "+%d" % game.inventory.level(item_id)
+		badge.add_theme_font_size_override("font_size",8)
+		badge.add_theme_color_override("font_color",Color("ffcf73"))
+		badge.add_theme_constant_override("outline_size",3)
+		badge.position = Vector2(4,-11)
+		badge.material = Night.unlit()
+		badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		sprite.add_child(badge)
+	if kind=="gems" or (kind=="owned" and (game.inventory.catalog_ring(item_id) or game.inventory.level(item_id)>0)):
 		var sparks := Art.sparks(self,tint.lightened(0.4),10)
 		sparks.gravity = Vector2(0,-16)
 		sparks.initial_velocity_max = 20

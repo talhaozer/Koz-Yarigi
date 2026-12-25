@@ -34,6 +34,9 @@ var cuts: Array[Node2D] = []
 var cut_hits := {}
 var flash_time := 0.0
 var last_cut := -1
+var star_tween: Tween
+var star_offset := Vector2.ZERO
+var spark_z := 0
 var muzzle := Vector2.ZERO
 var beam_strength := 0.0
 var impact: CPUParticles2D
@@ -45,7 +48,8 @@ func _ready():
 	process_physics_priority = 1
 	additive.blend_mode = CanvasItemMaterial.BLEND_MODE_ADD
 	start = hero.global_position
-	angle = hero.mouse_heading().angle()
+	if kind!=SWORD:
+		angle = hero.mouse_heading().angle()
 	var tint := BLUE if kind==MAGE else (VIOLET if kind==SCYTHE else FIRE)
 	glow = Art.glow(self,start,Color(tint,0.68),62)
 	preload("res://scripts/night.gd").light(glow,Vector2.ZERO,75,tint,1.15)
@@ -112,36 +116,39 @@ func targets(a: Vector2,b: Vector2,radius: float) -> Array:
 			found[foe] = true
 	return found.keys()
 
+func aim_star(direction: Vector2,reach: float):
+	angle = direction.angle()
+	star_offset = direction*reach
+
+func cancel():
+	done = true
+	if star_tween and star_tween.is_valid():
+		star_tween.kill()
+	queue_free()
+
 func prepare_star():
-	var radius := STAR_RADIUS
-	var reach := clampf(start.distance_to(hero.get_global_mouse_position()) if hero.is_multiplayer_authority() else hero.remote_range,STAR_RADIUS,112)
-	center = start+Vector2.from_angle(angle)*reach
-	if game.in_arena:
-		var margin := Vector2.ONE*STAR_RADIUS
-		center = center.clamp(Vector2(-45,-9)+margin,Vector2(525,279)-margin)
-	elif game.depths:
-		center = game.crypt.safe_center(center,start,STAR_RADIUS+8)
-		var edges: PackedVector2Array = game.crypt.rim
-		for i in edges.size():
-			var near := Geometry2D.get_closest_point_to_segment(center,edges[i-1],edges[i])
-			radius = minf(radius,center.distance_to(near)-8.0)
-	else:
-		center = game.jungle.safe_center(center,STAR_RADIUS+8)
-	var first := center.angle_to_point(start) if center!=start else angle+PI
+	hero.begin_star()
+	# Identical geometry for local and remote casts, independent of room walls.
+	center = start+star_offset
+	var first := angle+PI
 	for i in ORDER:
-		path.append(center+Vector2.from_angle(first+TAU*i/5.0)*radius)
+		path.append(center+Vector2.from_angle(first+TAU*i/5.0)*STAR_RADIUS)
+	if game.depths and (hero.is_multiplayer_authority() or game.crypt.vision.sees(start)):
+		hero.z_index = game.crypt.vision.VEIL_Z+2
+		spark_z = hero.z_index
+		z_index = hero.z_index+3
 	hero.fire.visible = true
 	hero.fire.emitting = true
 	hero.ember.visible = true
 	hero.blade.modulate = Color("ffad45")
 	hero.blade.scale.x *= 1.22
 	hero.afterimage(true)
-	game.burst(start,FIRE,14)
+	game.burst(start,FIRE,14,spark_z)
 	# Blink to P0 before the five cuts. No damage on the entry blink.
 	hero.global_position = path[0]
 	glow.position = path[0]
 	motes.position = path[0]
-	var sequence := create_tween().set_process_mode(Tween.TWEEN_PROCESS_PHYSICS)
+	star_tween = create_tween().set_process_mode(Tween.TWEEN_PROCESS_PHYSICS)
 	for i in 5:
 		var cut := Node2D.new()
 		add_child(cut)
@@ -156,8 +163,18 @@ func prepare_star():
 			curve.add_point(Vector2(0.78,0.84))
 			curve.add_point(Vector2(1,0.14))
 			slash.width_curve = curve
-		sequence.tween_method(cut_step.bind(i),0.0,1.0,CUT_TIME).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
-	sequence.tween_callback(star_burst)
+		star_tween.tween_method(cut_step.bind(i),0.0,1.0,CUT_TIME).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	star_tween.tween_callback(star_burst)
+	# Retrace the entry blink while the star fades. No sixth hit query.
+	star_tween.tween_property(hero,"global_position",start,0.12).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
+	star_tween.tween_callback(finish_return)
+
+func finish_return():
+	if done:
+		return
+	hero.end_ultimate()
+	if not exploded:
+		complete(false)
 
 func cut_step(fraction: float,index: int):
 	if done or game.locked or game.ended:
@@ -169,13 +186,13 @@ func cut_step(fraction: float,index: int):
 		cut_hits.clear()
 		last_cut = index
 		game.sound.play("slash")
-		game.burst(a,Color("ffa32b"),13)
+		game.burst(a,Color("ffa32b"),13,spark_z)
 		game.shake = maxf(2.2,game.shake)
 	var previous: Vector2 = hero.global_position
 	var at := a.lerp(b,fraction)
 	pose(dir)
 	hero.pivot.rotation += lerpf(-0.95,0.8,fraction)
-	# Positions stay inside the inset wall rectangle. Enemies do not block the dash.
+	# Interpolate directly along each diagonal. Only the separate hit sweep queries physics.
 	var steps := maxi(1,ceili(previous.distance_to(at)/8))
 	for j in steps:
 		hero.global_position = previous.lerp(at,float(j)/steps)
@@ -192,7 +209,7 @@ func cut_step(fraction: float,index: int):
 		if not cut_hits.has(foe):
 			cut_hits[foe] = true
 			game.ultimate_hit(foe,40,dir*0.15)
-			game.burst(foe.global_position,Color("ffba44"),9)
+			game.burst(foe.global_position,Color("ffba44"),9,spark_z)
 
 func star_burst():
 	if done or game.locked or game.ended:
@@ -206,14 +223,13 @@ func star_burst():
 		game.ultimate_hit(foe,30,center.direction_to(foe.global_position))
 	detonate(center,70)
 	for i in 5:
-		game.burst(path[i],Color("ffd266"),12)
-	hero.end_ultimate()
+		game.burst(path[i],Color("ffd266"),12,spark_z)
 
 func update_star():
 	if not exploded:
 		for i in range(last_cut):
 			cuts[i].modulate.a = maxf(0.36,1-(age-CUT_TIME*(i+1))*2.7)
-	elif age-flash_time>=0.17:
+	elif not hero.casting and age-flash_time>=0.17:
 		complete(false)
 
 func draw_star():
@@ -481,10 +497,10 @@ func detonate(at: Vector2,r: float):
 	glow.position = at
 	motes.position = at
 	game.shake = 8.0
-	game.burst(at,FIRE,48)
-	game.burst(at,Color("fff599"),32)
+	game.burst(at,FIRE,48,spark_z)
+	game.burst(at,Color("fff599"),32,spark_z)
 	for i in 10:
-		game.burst(at+Vector2.from_angle(TAU*i/10)*r*0.68,FIRE,9)
+		game.burst(at+Vector2.from_angle(TAU*i/10)*r*0.68,FIRE,9,spark_z)
 
 func complete(release_hero: bool=true):
 	if done:

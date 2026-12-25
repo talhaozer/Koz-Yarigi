@@ -16,7 +16,9 @@ var return_button: Button
 var victory_restart: Button
 var retry := Button.new()
 
-enum Menu { CLOSED, PAUSE, SELECT, BAG, LEVEL, TALK }
+enum Menu { CLOSED, PAUSE, SELECT, BAG, LEVEL, TALK, FORGE }
+var forge := preload("res://scripts/forge_view.gd").new()
+var smith_button: Button
 const Relic = preload("res://scripts/relic_art.gd")
 var inventory_view := preload("res://scripts/inventory_view.gd").new()
 var talk_button: Button
@@ -77,6 +79,10 @@ func _ready():
 		responses.append(button("",Rect2(95,102+i*26,290,22),respond.bind(i)))
 	for i in 3:
 		upgrades.append(tile(Rect2(42+i*134,91,128,101),pick.bind(i)))
+	smith_button = button("[E] Demirci",Rect2(0,0,80,20),open_forge)
+	forge.name = "Forge"
+	forge.hide()
+	add_child(forge)
 	add_child(front)
 
 func tile(rect: Rect2,action: Callable) -> Button:
@@ -129,8 +135,17 @@ func respond(index: int):
 		game.quests.act(speaker,index,game)
 		refresh_talk()
 
+func open_forge():
+	if menu==Menu.CLOSED and game.near_smith():
+		set_menu(Menu.FORGE)
+
 func _process(_delta):
-	var npc = game.near_npc()
+	if menu==Menu.FORGE and not game.near_smith():
+		close_menu()
+	smith_button.visible = menu==Menu.CLOSED and game.near_smith()
+	if smith_button.visible:
+		smith_button.position = game.smith.get_global_transform_with_canvas().origin-Vector2(40,55)
+	var npc = null if smith_button.visible else game.near_npc()
 	talk_button.visible = menu==Menu.CLOSED and npc!=null
 	if talk_button.visible:
 		talk_button.position = npc.get_global_transform_with_canvas().origin-Vector2(34,65)
@@ -164,7 +179,14 @@ func _input(event):
 		get_viewport().set_input_as_handled()
 		queue_redraw()
 		return
-	if menu==Menu.CLOSED and game.near_npc()!=null:
+	if menu==Menu.CLOSED and game.near_smith() and event.is_action_pressed("talk"):
+		get_viewport().set_input_as_handled()
+		open_forge()
+		return
+	if game.drops.forge_pending!=0 and (event.is_action_pressed("inventory") or event.is_action_pressed("talk")):
+		get_viewport().set_input_as_handled()
+		return
+	if menu==Menu.CLOSED and game.near_npc()!=null and not game.near_smith():
 		var npc = game.near_npc()
 		var on_npc := Rect2(npc.get_global_transform_with_canvas().origin-Vector2(18,32),Vector2(36,49))
 		if event.is_action_pressed("talk") or (event is InputEventMouseButton and event.pressed and event.button_index==MOUSE_BUTTON_LEFT and on_npc.has_point(event.position)):
@@ -200,11 +222,18 @@ func pick(index: int):
 		game.show_upgrade()
 
 func close_menu():
+	var paused_menu := menu==Menu.PAUSE
 	set_menu(Menu.CLOSED)
+	if paused_menu and game.stats.pending>0:
+		game.show_upgrade.call_deferred()
 
 func set_menu(next: int):
 	menu = next
 	inventory_view.visible = menu==Menu.BAG
+	smith_button.hide()
+	forge.visible = menu==Menu.FORGE
+	if forge.visible:
+		forge.open()
 	game.player.buffered = 0
 	game.player.wait_release = Input.is_action_pressed("attack")
 	get_tree().paused = menu!=Menu.CLOSED and not game.coop.active
@@ -214,7 +243,7 @@ func set_menu(next: int):
 		front.show_page(front.Page.PAUSE)
 	else:
 		if front.visible:
-			SaveManager.flush_settings()
+			LocalSettings.flush()
 		front.hide()
 	if game.coop.active and menu!=Menu.CLOSED and game.player.charging:
 		game.player.interrupt_attack()
@@ -278,10 +307,10 @@ func draw_talk():
 	elif q.stage[speaker]==3:
 		words(Vector2(102,65),title,13,WHITE)
 		for i in 3:
-			words(Vector2(105,104+i*24),q.TITLES[speaker-1][i]+"    •    "+q.REWARDS[speaker-1][i],10,GOLD)
+			words(Vector2(105,104+i*24),q.TITLES[speaker-1][i]+"    •    "+q.reward_text(speaker,i),9,GOLD)
 	else:
 		words(Vector2(93,51),title,13,WHITE)
-		words(Vector2(93,67),"Ödül   •   "+q.REWARDS[speaker-1][q.stage[speaker]],10,GOLD)
+		words(Vector2(93,67),"Ödül   •   "+q.reward_text(speaker,q.stage[speaker]),9,GOLD)
 		var reqs: Array = q.current(speaker)
 		for i in reqs.size():
 			var req: Array = reqs[i]
@@ -406,6 +435,7 @@ func draw_map():
 	var entrance := pin(Land.CRYPT)
 	draw_rect(Rect2(entrance-Vector2(3,3),Vector2(6,6)),Color("c299ff"))
 	draw_rect(Rect2(entrance-Vector2(1,1),Vector2(2,4)),INK)
+	draw_rect(Rect2(pin(game.smith.position)-Vector2(2,2),Vector2(4,4)),Color("ff9642"))
 	for npc in game.villagers:
 		draw_rect(Rect2(pin(npc.position)-Vector2(1.5,1.5),Vector2(3,3)),game.quests.COLORS[npc.id])
 	draw_tracker(Vector2(359,97))
@@ -432,7 +462,7 @@ func draw_map():
 
 func _draw():
 	var hero = game.player
-	if menu==Menu.BAG:
+	if menu in [Menu.BAG,Menu.FORGE]:
 		portrait.hide()
 		return
 	if menu==Menu.SELECT:
@@ -455,7 +485,7 @@ func _draw():
 	draw_rect(Rect2(14,14,66*hero.hp/hero.max_health,7),Color("df3949"))
 	draw_rect(Rect2(14,14,66*hero.hp/hero.max_health,2),Color("ff8c74"))
 	words(Vector2(86,21),str(ceili(hero.hp)),10,WHITE)
-	words(Vector2(13,34),"Av  %03d" % game.kills,9,GOLD)
+	words(Vector2(13,34),"Av  %03d" % game.quests.available_hunts(),9,GOLD)
 	words(Vector2(62,34),"Lv. %d" % game.stats.level,10,Color("8dffce"))
 	draw_rect(Rect2(-29,42,144,6),INK)
 	draw_rect(Rect2(-28,43,142.0*game.stats.xp/game.stats.needed,4),Color("47dcaf"))

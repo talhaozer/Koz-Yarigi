@@ -7,6 +7,7 @@ const Inventory = preload("res://scripts/inventory.gd")
 const Quests = preload("res://scripts/quests.gd")
 var game
 var net
+var ring_rng := RandomNumberGenerator.new()
 var guest := Inventory.new()
 var guest_quests := Quests.new(guest)
 var live := {}
@@ -16,6 +17,9 @@ var clock := 0.0
 var pending := {}
 var serial := 0
 var last_request := 0
+const Smithing = preload("res://scripts/smithing.gd")
+var forge_pending := 0
+var last_forge := 0
 
 func _ready():
 	game = get_parent()
@@ -23,6 +27,8 @@ func _ready():
 
 func begin():
 	last_request = 0
+	last_forge = 0
+	forge_pending = 0
 	if multiplayer.is_server():
 		guest_quests.contracts = game.quests.contracts.duplicate(true)
 		send_contracts.call_deferred()
@@ -56,12 +62,12 @@ func allowed(peer: int,area: int) -> bool:
 
 # Reproduce local spending and earned rewards on the host. Never accept a
 # client-provided item count, death manifest, gear bonus or loot table.
-func record(action: String,index: int,destination: int=-1):
+func record(action: String,index: int,destination: int=-1,source: int=-2):
 	if net.active and not multiplayer.is_server():
-		transaction.rpc_id(1,action,index,destination)
+		transaction.rpc_id(1,action,index,destination,source)
 
 @rpc("any_peer","call_remote","reliable")
-func transaction(action: String,index: int,destination: int):
+func transaction(action: String,index: int,destination: int,source: int):
 	if not from_guest() or net.remote_down:
 		return
 	match action:
@@ -69,7 +75,7 @@ func transaction(action: String,index: int,destination: int):
 			if guest.can_give("bag",index):
 				guest.change("bag",index,-1)
 		"equip":
-			guest.place(index,destination)
+			guest.place(index,destination,source)
 		"reward","trade":
 			var npc := index if action=="reward" else 0
 			if npc<0 or npc>=game.villagers.size() or net.remote_region!=0:
@@ -81,6 +87,51 @@ func transaction(action: String,index: int,destination: int):
 			guest_quests.slain = game.quests.slain
 			guest_quests.active[npc] = true
 			guest_quests.act(npc,0 if npc!=0 else index,game,true)
+
+# A client submits an item key and a source slot, never a price, tier or reward.
+func forge(craft: bool,index: int,slot: int):
+	if forge_pending!=0 or not pending.is_empty() or not game.near_smith() or not game.hud.forge.visible:
+		return
+	if multiplayer.is_server():
+		finish_forge(Smithing.execute(game.quests,craft,index,slot),craft,index,slot)
+	elif net.active:
+		serial += 1
+		forge_pending = serial
+		request_forge.rpc_id(1,serial,craft,index,slot)
+
+@rpc("any_peer","call_remote","reliable")
+func request_forge(ticket: int,craft: bool,index: int,slot: int):
+	if not from_guest() or ticket<=last_forge:
+		return
+	last_forge = ticket
+	var near: bool = allowed(net.other_id,0) and location(net.other_id).distance_to(game.smith.position)<=game.smith.REACH+4
+	var success: bool = near and Smithing.execute(guest_quests,craft,index,slot)
+	forge_result.rpc_id(net.other_id,ticket,success,craft,index,slot,guest.snapshot(),guest_quests.spent)
+	if success:
+		SaveManager.autosave()
+
+@rpc("authority","call_remote","reliable")
+func forge_result(ticket: int,success: bool,craft: bool,index: int,slot: int,ledger: Dictionary,spent: int):
+	if ticket!=forge_pending or not net.active:
+		return
+	forge_pending = 0
+	# Reliable loot messages share this channel. Apply the confirmed inventory
+	# once, including a correction if a request raced a pickup or a death.
+	var accepted: bool = game.inventory.restore(ledger)
+	if accepted:
+		game.quests.spent = spent
+	finish_forge(success and accepted,craft,index,slot)
+
+func finish_forge(ok: bool,craft: bool,index: int,slot: int):
+	if ok:
+		if not craft and slot==-1:
+			game.hud.inventory_view.upgraded_stack(index)
+		game.quests.refresh_health(game.player)
+		game.sound.play("anvil")
+		if multiplayer.is_server():
+			SaveManager.autosave()
+	game.hud.forge.finished(ok,craft,index,slot)
+	game.hud.queue_redraw()
 
 func chest_at(id: int):
 	if id>=100 and id-100<game.crypt_chests.size():
@@ -115,6 +166,15 @@ func unlock_chest(peer: int,id: int):
 	opened.rpc(id,peer,game.next_loot(),bonus)
 	if not bonus:
 		relic(book,chest.position+Vector2(17,6),area,0)
+	if chest.hidden_cache:
+		roll_dungeon(chest.position)
+
+func roll_dungeon(at: Vector2):
+	if not multiplayer.is_server():
+		return
+	var ring := Inventory.Rings.roll(false,ring_rng)
+	if ring>=0:
+		spawn("owned",ring,at+Vector2(-16,5),1)
 
 @rpc("authority","call_local","reliable")
 func opened(id: int,peer: int,item: int,bonus: bool):
@@ -250,9 +310,32 @@ func create_drop(uid: int,kind: String,index: int,at: Vector2,area: int,owner_id
 	var radius := 17.0
 	if kind in ["gems","books"] and giver==0:
 		radius = 46.0
-	var delay := 0.68 if giver==0 and kind in ["gems","books"] else 0.0
+	var delay := 0.68 if giver==0 and kind in ["gems","books","owned"] else 0.0
 	live[uid] = {"node":obj,"kind":kind,"index":index,"giver":giver,"born":clock,"delay":delay,"radius":radius,"retry":0.0}
 	game.effects_for(area).add_child(obj)
+
+func dragon_reward(at: Vector2):
+	if not multiplayer.is_server():
+		return
+	var uid := next_id
+	spawn("owned",Inventory.Rings.roll(true,ring_rng),at,2)
+	# The arena freezes during victory. Carry this same drop to the exit.
+	await get_tree().create_timer(0.55,false).timeout
+	if not live.has(uid):
+		return
+	if net.active:
+		carry_reward.rpc(uid)
+	else:
+		carry_reward(uid)
+
+@rpc("authority","call_local","reliable")
+func carry_reward(uid: int):
+	if live.has(uid):
+		var obj = live[uid].node
+		if obj.region==2:
+			obj.reparent(game.home_effects)
+			obj.region = 0
+			obj.position = game.RECOVERY+Vector2(-22,-16)
 
 func move_arena_items():
 	for entry in live.values():

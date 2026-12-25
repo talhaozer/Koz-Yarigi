@@ -6,6 +6,7 @@ const Ultimate = preload("res://scripts/ultimate.gd")
 const ZONES = ["jungle","dungeon","boss"]
 var current_zone: String:
 	get: return ZONES[region()]
+var ailments = preload("res://scripts/afflictions.gd").new()
 var drops = preload("res://scripts/loot_manager.gd").new()
 var coop = preload("res://scripts/coop.gd").new()
 var turret
@@ -32,6 +33,7 @@ const Quests = preload("res://scripts/quests.gd")
 var inventory := preload("res://scripts/inventory.gd").new()
 var quests := Quests.new(inventory)
 var villagers := []
+var smith := preload("res://scripts/blacksmith.gd").new()
 const Stats = preload("res://scripts/progression.gd")
 const SoundManager = preload("res://scripts/sound_manager.gd")
 var stats := Stats.new(inventory)
@@ -52,7 +54,9 @@ var player = Player.instantiate()
 var camera := Camera2D.new()
 var focus_point := Jungle.HOME
 var hud = Hud.new()
-var kills := 0
+var shared_kills := 0
+var kills: int:
+	get: return quests.kills
 var shake := 0.0
 var ended := false
 const Gate = preload("res://scenes/boss_gate.tscn")
@@ -85,6 +89,7 @@ func _ready():
 	add_child(coop)
 	drops.name = "Loot"
 	add_child(drops)
+	add_child(ailments)
 	sound.name = "SoundManager"
 	add_child(sound)
 	night.color = Night.FOREST
@@ -101,11 +106,14 @@ func _ready():
 	player.game = self
 	player.position = Jungle.HOME+Vector2(0,33)
 	actors.add_child(player)
+	jungle.bind_forest(actors,player)
 	sight = Night.light(player,Vector2(0,-6),182,Color("fff2da"),1.03)
 	player.cast.connect(shoot)
 	player.launch_orb.connect(launch_orb)
 	player.hurt.connect(on_hurt)
 	player.died.connect(game_over)
+	smith.position = Jungle.HOME+Vector2(-56,43)
+	actors.add_child(smith)
 	for i in Jungle.PEOPLE.size():
 		var npc := NPC.new()
 		npc.id = i
@@ -144,7 +152,7 @@ func _ready():
 	layer.add_child(curtain)
 	player.refresh_pose()
 	hud.set_menu(Hud.Menu.SELECT)
-	print("Köz Yarığı v19 • kayıt menüsü hazır")
+	print("Köz Yarığı v26 • kayıt menüsü hazır")
 
 func begin(index: int):
 	if started:
@@ -162,16 +170,18 @@ func _process(delta):
 	camera.offset = Vector2(randf_range(-shake,shake),randf_range(-shake,shake)).round()
 	if not in_arena and not locked:
 		var target: Vector2 = player.position
-		# Frame the star as a whole instead of following each 100 ms cut.
-		if player.casting and is_instance_valid(ultimate) and ultimate.kind==Ultimate.SWORD:
-			target = ultimate.center
-		if focus_point.distance_to(target)>175:
+		# A distant cursor can cross the normal teleport threshold. Ease the
+		# camera both toward the star and back while its last trails fade.
+		if is_instance_valid(ultimate) and ultimate.kind==Ultimate.SWORD:
+			if player.casting:
+				target = ultimate.center
+		elif focus_point.distance_to(target)>175:
 			focus_point = target
 		focus_point = focus_point.lerp(target,1.0-exp(-17.0*delta))
 		camera.position = focus_point.round()
 	if not locked and not won:
 		if depths:
-			crypt.explore(player.position)
+			crypt.explore(player.save_position())
 		stats.tick(delta)
 		xp_elapsed += delta
 	hud.queue_redraw()
@@ -181,6 +191,17 @@ func next_loot() -> int:
 		loot = [0,1,2,3]
 		loot.shuffle()
 	return loot.pop_back()
+
+func near_smith() -> bool:
+	if not started or region()!=0 or locked or won or ended or reviving or player.hp<=0:
+		return false
+	if player.casting or player.charging or player.dash_time>0:
+		return false
+	var distance: float = player.position.distance_to(smith.position)
+	if distance>smith.REACH:
+		return false
+	var npc = near_npc()
+	return npc==null or distance<=player.position.distance_to(npc.position)
 
 func near_npc():
 	if player.hp<=0 or not started or depths or in_arena or ended or locked or player.casting or player.charging:
@@ -280,7 +301,7 @@ func gain_xp(amount: int,at: Vector2):
 		show_upgrade.call_deferred()
 
 func show_upgrade():
-	if player.hp<=0 or stats.pending<=0 or ended or locked or won or hud.menu==Hud.Menu.LEVEL:
+	if player.hp<=0 or stats.pending<=0 or ended or locked or won or hud.menu in [Hud.Menu.LEVEL,Hud.Menu.PAUSE]:
 		return
 	if stats.options.is_empty():
 		stats.offer(player.role)
@@ -326,8 +347,15 @@ func place_turret():
 	effects.add_child(turret)
 
 func start_ultimate(kind: int):
-	coop.cue("ultimate",player.position,player.mouse_heading(),player.position.distance_to(player.get_global_mouse_position()))
+	# Snapshot the cursor once, before the first blink or camera movement.
+	var origin: Vector2 = player.global_position
+	var offset: Vector2 = player.get_global_mouse_position()-origin
+	var aim: Vector2 = offset.normalized() if offset!=Vector2.ZERO else player.facing
+	var reach := offset.length()
+	coop.cue("ultimate",origin,aim,reach)
 	ultimate = Ultimate.new()
+	if kind==Ultimate.SWORD:
+		ultimate.aim_star(aim,reach)
 	ultimate.game = self
 	ultimate.hero = player
 	ultimate.kind = kind
@@ -335,8 +363,7 @@ func start_ultimate(kind: int):
 
 func cancel_ultimate():
 	if is_instance_valid(ultimate):
-		ultimate.done = true
-		ultimate.queue_free()
+		ultimate.cancel()
 	player.end_ultimate()
 
 func ultimate_hit(foe,amount: float,dir: Vector2):
@@ -396,14 +423,31 @@ func on_healed(at: Vector2,amount: float):
 	if amount>0:
 		popup(at,"+"+str(amount),Color("85ffac"))
 
+# Shared objectives count every death. Only the confirmed finisher can
+# spend it, including when both peers are eligible for the same XP orb.
+func credit_hunt():
+	shared_kills += 1
+	if coop.local_credit:
+		quests.kills += 1
+	elif not coop.active:
+		drops.guest_quests.kills += 1
+		if not SaveManager.cached_client.is_empty():
+			SaveManager.cached_client.kills = drops.guest_quests.kills
+			SaveManager.autosave()
+	elif multiplayer.is_server():
+		drops.guest_quests.kills += 1
+	hud.queue_redraw()
+
 func on_hit(at: Vector2,amount: float,dead: bool,tint: Color):
 	# Scale ultimate refunds by damage so a sustained beam cannot immediately recast.
 	var gain := amount*0.02 if dealing_ultimate else 10.0
-	if coop.local_credit:
+	if coop.local_credit and coop.dot_kind==0:
 		player.energy = minf(100.0,player.energy+gain)
+		if player.life_per_hit()>0:
+			player.drain_hit()
 	var here: bool = not coop.active or coop.hit_region==region()
 	if dead:
-		kills += 1
+		credit_hunt()
 		if coop.active:
 			var attacker = player if coop.local_credit else coop.partner
 			if multiplayer.is_server() and not attacker.reaper and randf()<DROP_CHANCE:
@@ -411,6 +455,15 @@ func on_hit(at: Vector2,amount: float,dead: bool,tint: Color):
 		elif not player.reaper and randf()<DROP_CHANCE:
 			drop_heart(at)
 	if not here:
+		return
+	if coop.dot_kind!=0:
+		var color: Color = ailments.Rings.COLORS[coop.dot_kind]
+		var offset := Vector2(-6 if coop.dot_kind==1 else 6,-3)
+		burst(at+offset,color,12 if dead else 4)
+		var tick = popup(at+offset,str(int(amount)),color)
+		tick.add_theme_font_size_override("font_size",10)
+		if dead:
+			sound.play("death")
 		return
 	sound.play("death" if dead else "hit")
 	shake = maxf(shake,3.6 if dead else (1.15 if amount==8 else 2.2))
@@ -422,8 +475,9 @@ func on_hurt():
 	burst(player.position,Color("ff574f"),12)
 	hud.queue_redraw()
 
-func burst(at: Vector2,tint: Color,count: int):
+func burst(at: Vector2,tint: Color,count: int,depth: int=0):
 	var dust := CPUParticles2D.new()
+	dust.z_index = depth
 	dust.position = at
 	dust.amount = count
 	dust.one_shot = true
@@ -815,8 +869,9 @@ func dragon_hit(at: Vector2,amount: float):
 
 func dragon_down(at: Vector2):
 	quests.dragons += 1
-	kills += 1
+	credit_hunt()
 	move_bags_to_gate()
+	drops.dragon_reward(at)
 	if coop.active:
 		if multiplayer.is_server():
 			var gem: int = quests.roll_gem()
@@ -830,6 +885,9 @@ func dragon_down(at: Vector2):
 	else:
 		reward_relic(quests.roll_gem(),at)
 		scatter(200,at)
+	# The victory transition disables the effects tree, including star tweens.
+	if player.casting and player.slot==Ultimate.SWORD:
+		cancel_ultimate()
 	sound.stop_loops()
 	sound.play("death")
 	locked = true

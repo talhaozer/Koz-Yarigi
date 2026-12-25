@@ -6,7 +6,9 @@ const IDS = {
 	"books":["flame","shadow","wisdom","nature","storm","armor","death","tide"],
 	"gems":["ruby","sapphire","emerald","dark_diamond"],
 	"owned":["iron_head","steel_body","gold_legs","diamond_feet","iron_feet",
-		"ember_ring","wind_ring","iron_body","iron_legs","gold_head","gold_body","gold_feet"]
+		"ember_ring","wind_ring","iron_body","iron_legs","gold_head","gold_body","gold_feet",
+		"iron_shield","steel_shield","gold_shield","diamond_shield",
+		"iron_charm","steel_charm","gold_charm","diamond_charm"]+preload("res://scripts/ring_catalog.gd").IDS+["steel_head","steel_legs","steel_feet"]
 }
 const SLOTS = ["head","body","legs","feet","left_ring","right_ring"]
 const ROLES = ["warrior","mage","archer","reaper"]
@@ -40,13 +42,20 @@ static func inventory(inv) -> Dictionary:
 	var out := {"equipment":{}}
 	for kind in IDS:
 		out[kind] = {}
-		for i in IDS[kind].size():
+		for i in data[kind].size():
 			var count := int(data[kind][i])
-			if count>0:
+			if count<=0:
+				continue
+			if kind=="owned":
+				var key: String = IDS.owned[Inventory.base(i)]
+				if not out.owned.has(key):
+					out.owned[key] = []
+				out.owned[key].append({"count":count,"upgrade_level":Inventory.level(i)})
+			else:
 				out[kind][IDS[kind][i]] = count
 	for i in SLOTS.size():
 		var id: int = data.worn[i]
-		out.equipment[SLOTS[i]] = IDS.owned[id] if id>=0 else ""
+		out.equipment[SLOTS[i]] = {"id":IDS.owned[Inventory.base(id)],"upgrade_level":Inventory.level(id)} if id>=0 else ""
 	return out
 
 static func read_inventory(inv,row: Dictionary):
@@ -54,15 +63,29 @@ static func read_inventory(inv,row: Dictionary):
 	for kind in IDS:
 		var group := dict(row.get(kind))
 		for i in IDS[kind].size():
-			var count := amount(group.get(IDS[kind][i]))
-			if count>0:
-				next.change(kind,i,count)
+			var value = group.get(IDS[kind][i],0)
+			# v25 stored a number per base item and a string in each slot.
+			if kind=="owned" and (value is Array or value is Dictionary):
+				for entry in (value if value is Array else [value]):
+					var stack := dict(entry)
+					var id := Inventory.stack(i,amount(stack.get("upgrade_level",0)))
+					if id>=0:
+						next.change(kind,id,amount(stack.get("count",1)))
+			elif amount(value)>0:
+				next.change(kind,i,amount(value))
 	var equipment := dict(row.get("equipment"))
 	for i in SLOTS.size():
-		var id := IDS.owned.find(equipment.get(SLOTS[i],""))
-		if not next.inventory_data.worn.has(id):
-			next.place(id,i)
+		var equip = equipment.get(SLOTS[i],"")
+		var name_id = equip.get("id","") if equip is Dictionary else equip
+		var id := Inventory.stack(IDS.owned.find(name_id),amount(dict(equip).get("upgrade_level",0)))
+		if id>=0:
+			next.place(id,i,-1)
 	inv.restore(next.snapshot())
+
+static func cell_name(kind: String,id: int) -> String:
+	if kind=="owned":
+		return kind+"/"+IDS.owned[Inventory.base(id)]+("+%d" % Inventory.level(id) if Inventory.level(id)>0 else "")
+	return kind+"/"+IDS[kind][id]
 
 static func layouts(view) -> Array:
 	var result := []
@@ -72,7 +95,7 @@ static func layouts(view) -> Array:
 			var key: String = order[i]
 			for kind in IDS:
 				if key.begins_with(kind):
-					cells[kind+"/"+IDS[kind][int(key.trim_prefix(kind))]] = i
+					cells[cell_name(kind,int(key.trim_prefix(kind)))] = i
 		result.append(cells)
 	return result
 
@@ -82,8 +105,8 @@ static func read_layouts(view,rows: Array):
 		order.clear()
 		var cells := dict(rows[tab])
 		for kind in IDS:
-			for i in IDS[kind].size():
-				var at := int(number(cells.get(kind+"/"+IDS[kind][i]),-1))
+			for i in (Inventory.PART.size() if kind=="owned" else IDS[kind].size()):
+				var at := int(number(cells.get(cell_name(kind,i)),-1))
 				if at<0 or at>4095:
 					continue
 				while order.size()<=at:
@@ -155,18 +178,35 @@ static func reveal(game,value):
 				zone.revealed.set_pixel(x,y,zone.floor_map.get_pixel(x,y))
 	zone.fog.update(zone.revealed)
 
+static func upgrade_profile(row: Dictionary,world_data: Dictionary):
+	# v20 did not record the finisher. Preserve each existing profile's
+	# previous spending power and its own spending history exactly once.
+	if not row.has("kills"):
+		row.kills = amount(world_data.get("kills"))
+		var quests := dict(row.get("quests"))
+		var stages := list(quests.get("stage"))
+		var bag := dict(row.get("inventory_data"))
+		var owned := dict(bag.get("owned"))
+		for npc in range(1,mini(5,stages.size())):
+			for tier in amount(stages[npc],3):
+				var id := Inventory.extra_reward(npc,tier)
+				if id>=0:
+					owned[IDS.owned[id]] = 1
+		bag.owned = owned
+		row.inventory_data = bag
+
 static func player(game) -> Dictionary:
 	var p = game.player
 	var s = game.stats
 	var down: bool = game.reviving or p.hp<=0
 	var victory: bool = game.in_arena and (not is_instance_valid(game.boss) or game.boss.health<=0)
-	var row := {"character":ROLES[p.role],"level":s.level,"xp":s.xp,"needed":s.needed,
+	var row := {"character":ROLES[p.role],"kills":game.kills,"level":s.level,"xp":s.xp,"needed":s.needed,
 		"pending":s.pending,"options":s.options.duplicate(),"ranks":s.ranks.duplicate(),
 		"hp":p.max_health if down else p.hp,"max_health":p.max_health,"energy":p.energy,
 		"strength":s.strength,"haste":s.haste,"cooldowns":{},"quests":personal(game.quests),
 		"inventory_data":inventory(game.inventory),"layouts":layouts(game.hud.inventory_view),
 		"current_zone":"jungle" if down or victory else game.current_zone,
-		"position":point(game.BASE if down else (game.RECOVERY if victory else p.position))}
+		"position":point(game.BASE if down else (game.RECOVERY if victory else p.save_position()))}
 	for key in TIMERS:
 		row.cooldowns[key] = p.get(key)
 	return row
@@ -190,9 +230,10 @@ static func read_player(game,row: Dictionary):
 	s.strength = clampf(number(row.get("strength")),0,10)
 	s.haste = clampf(number(row.get("haste")),0,10)
 	read_personal(game.quests,dict(row.get("quests")))
+	game.quests.kills = amount(row.get("kills"))
 	read_inventory(game.inventory,dict(row.get("inventory_data")))
 	read_layouts(game.hud.inventory_view,list(row.get("layouts")))
-	p.max_health = maxi(1,amount(row.get("max_health",game.quests.maximum(p)),1000000))
+	p.max_health = game.quests.maximum(p)
 	p.hp = clampf(number(row.get("hp"),p.max_health),0.001,p.max_health)
 	p.energy = clampf(number(row.get("energy")),0,100)
 	var timers := dict(row.get("cooldowns"))
@@ -212,7 +253,7 @@ static func peer_id(game,key) -> int:
 
 static func world(game,live_join: bool=false) -> Dictionary:
 	var q = game.quests
-	var data := {"kills":game.kills,"clears":q.clears,"dragons":q.dragons,"slain":q.slain,
+	var data := {"shared_kills":game.shared_kills,"clears":q.clears,"dragons":q.dragons,"slain":q.slain,
 		"contracts":q.contracts.duplicate(true),"book_order":q.book_order.duplicate(),
 		"opened_chests":[],"death_bags":[],"drops":[],"camps":{},"fog":{},"orbs":[]}
 	data.loot_order = []
@@ -237,7 +278,11 @@ static func world(game,live_join: bool=false) -> Dictionary:
 			data.death_bags.append(item)
 		else:
 			item.kind = entry.kind
-			item.id = IDS[entry.kind][entry.index] if entry.kind!="heart" else "heart"
+			if entry.kind=="owned":
+				item.id = IDS.owned[Inventory.base(entry.index)]
+				item.upgrade_level = Inventory.level(entry.index)
+			else:
+				item.id = IDS[entry.kind][entry.index] if entry.kind!="heart" else "heart"
 			item.giver = owner_name(entry.giver)
 			data.drops.append(item)
 	for area in 3:
@@ -308,13 +353,15 @@ static func restore_drops(game,data: Dictionary):
 					continue
 				kind = item.kind
 				id = IDS[kind].find(item.get("id"))
+				if kind=="owned":
+					id = Inventory.stack(id,amount(item.get("upgrade_level",0)))
 				if id<0:
 					continue
 			drops.place_saved(kind,id,at,area,owner,peer_id(game,item.get("giver")),contents,amount(item.get("loot_id")))
 
 static func restore_world(game,data: Dictionary):
 	var q = game.quests
-	game.kills = amount(data.get("kills"))
+	game.shared_kills = amount(data.get("shared_kills",data.get("kills")))
 	game.loot.clear()
 	for key in list(data.get("loot_order")):
 		var index := IDS.bag.find(key)
@@ -350,7 +397,7 @@ static func restore_world(game,data: Dictionary):
 			chest.glow.hide()
 	for camp in game.coop.families.values():
 		var row := dict(camps.get(str(camp.family)))
-		if not row.has("health") and not (camp.kind==4 and q.slain):
+		if not row.has("health"):
 			continue
 		var health := dict(row.get("health"))
 		camp.generation = maxi(1,amount(row.get("generation",1)))
@@ -366,8 +413,10 @@ static func restore_world(game,data: Dictionary):
 					game.coop.foes.erase(foe.net_id)
 					foe.net_id = camp.generation*1000+foe.net_id%1000
 					game.coop.foes[foe.net_id] = foe
-		if camp.fighters.is_empty() and not camp.dark and camp.kind!=4:
-			camp.cooldown = clampf(number(row.get("cooldown")),0.01,camp.RESPAWN)
+		if camp.fighters.is_empty() and not camp.dark:
+			# Older guardian records have zero remaining time and no fighters.
+			var remaining := number(row.get("cooldown"))
+			camp.cooldown = minf(remaining,camp.RESPAWN) if remaining>0 else camp.RESPAWN
 	var boss := dict(data.get("dragon"))
 	if not boss.is_empty():
 		game.load_arena()

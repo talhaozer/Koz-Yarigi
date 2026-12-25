@@ -29,8 +29,31 @@ const ROUTES = [
 	[N,TROVES[6],HOME+Vector2(-505,-767),SITES[4]],
 	[N,TROVES[2]],[HOME+Vector2(-257,-20),TROVES[0]],
 	[HOME+Vector2(399,499),TROVES[4]],[E,TROVES[7]]]
+const PLAZA_RADIUS := 138
+const PLAZA_ASPECT := 0.76
 static var atlas: Texture2D
 static var rim := PackedVector2Array()
+# Share only immutable artwork across runs. Opacity belongs to the local scene.
+const TREE_CELL := 192
+const TREE_ORIGIN := Vector2i(40,78)
+const TREE_SIZE := Vector2i(80,112)
+const SHEET_SIZE := 2048
+class TreeSheet:
+	var texture: Texture2D
+	var mask := BitMap.new()
+
+class TreeArt:
+	var root: Vector2
+	var offset: Vector2
+	var region: Rect2i
+	var sheet: TreeSheet
+
+static var forest_cells := {}
+var local_player: CharacterBody2D
+var actor_layer: Node2D
+var visible_cells := {}
+var fading := {}
+var last_cell := Vector2i(-100,-100)
 var rng := RandomNumberGenerator.new()
 var im: Image
 var clock := 0.0
@@ -115,18 +138,15 @@ func oval(p: Vector2,w: int,h: int,c: Color):
 		var r := roundi(w*sqrt(maxf(0,1.0-float(y*y)/(h*h))))
 		box(p+Vector2(-r,y),2*r+1,1,c)
 
-func tree(p: Vector2,large: bool):
-	var species := rng.randi_range(0,3)
+func tree(p: Vector2,species: int):
 	if species==0:
 		pine(p)
 		return
 	if species==1:
 		deadwood(p)
 		return
-	shade(p,26,7)
-	var trunk := 28 if large else 7
-	var rad := 23 if large else 13
-	oval(p,rad+5,8,Color("0a1420"))
+	var trunk := 28
+	var rad := 23
 	box(p-Vector2(6,trunk),12,trunk,Color("131321"))
 	box(p-Vector2(4,trunk),4,trunk,Color("483240"))
 	box(p-Vector2(1,trunk),2,trunk,Color("271d30"))
@@ -174,7 +194,6 @@ func twig(a: Vector2,b: Vector2,width: int,c: Color):
 		box(a.lerp(b,float(j)/maxi(n,1)),width,width,c)
 
 func pine(p: Vector2):
-	shade(p,20,5)
 	var size := rng.randf_range(0.78,1.13)
 	box(p-Vector2(4,28),8,30,Color("241d28"))
 	box(p-Vector2(2,24),2,21,Color("764b39"))
@@ -193,7 +212,6 @@ func pine(p: Vector2):
 				twig(a,a+Vector2(-3*side,5),2,Color("47816a") if side<0 else Color("24615b"))
 
 func deadwood(p: Vector2):
-	shade(p,14,4)
 	var bark := Color("362839")
 	for side in [-1,1]:
 		twig(p-Vector2(1,10),p+Vector2(15*side,1),4,bark)
@@ -284,12 +302,17 @@ func undergrowth():
 			4,5: bush(at)
 			_: fern(at)
 
+func on_stone(at: Vector2) -> bool:
+	# Decorative trail stones are painted into soil. Only the plaza is paved.
+	var axes := Vector2(PLAZA_RADIUS,roundi(PLAZA_RADIUS*PLAZA_ASPECT))
+	return ((at-HOME)/axes).length_squared()<=1.0
+
 func plaza():
-	for ring in [138,133,128,115]:
-		oval(HOME,ring,roundi(ring*0.76),Color("34313a") if ring in [138,128] else Color("86705d"))
+	for ring in [PLAZA_RADIUS,133,128,115]:
+		oval(HOME,ring,roundi(ring*PLAZA_ASPECT),Color("34313a") if ring in [PLAZA_RADIUS,128] else Color("86705d"))
 	for y in range(-96,97):
 		for x in range(-132,133):
-			var p := Vector2(x,y/0.76)
+			var p := Vector2(x,y/PLAZA_ASPECT)
 			var r := p.length()
 			if r>131:
 				continue
@@ -356,6 +379,176 @@ func add_details():
 	campfire = fire
 	fireflies = Night.motes(self,HOME,false)
 
+# Keep the same random sequence, roots and ground shadows as the original map.
+# Crop each tree before packing it. No physics nodes are created for the art.
+func paint_forest(roots: Array[Vector2]):
+	var ground := im
+	var positions := PackedVector2Array()
+	var images: Array[Image] = []
+	for p in roots:
+		if p.distance_to(GATE)<101 or p.distance_to(CRYPT)<104:
+			continue
+		if rng.randf()<0.14:
+			rock(p,22)
+			continue
+		var species := rng.randi_range(0,3)
+		match species:
+			0: shade(p,20,5)
+			1: shade(p,14,4)
+			_:
+				shade(p,26,7)
+				oval(p,28,8,Color("0a1420"))
+		var stamp := Image.create(TREE_SIZE.x,TREE_SIZE.y,false,Image.FORMAT_RGBA8)
+		im = stamp
+		tree(Vector2(TREE_ORIGIN)+(p-p.floor()),species)
+		im = ground
+		positions.append(p)
+		images.append(stamp)
+	pack_trees(positions,images)
+
+# Opaque pixel art only needs the frontmost tree at each world pixel. Mask out
+# hidden pixels in reverse Y order so overlapping 40% crowns don't stack.
+func pack_trees(positions: PackedVector2Array,images: Array[Image]):
+	var covered := Image.create(im.get_width(),im.get_height(),false,Image.FORMAT_RGBA8)
+	var blank := Image.create(TREE_SIZE.x,TREE_SIZE.y,false,Image.FORMAT_RGBA8)
+	blank.fill(Color.TRANSPARENT)
+	var whole := Rect2i(Vector2i.ZERO,blank.get_size())
+	var page := Image.create(SHEET_SIZE,SHEET_SIZE,false,Image.FORMAT_RGBA8)
+	var sheet := TreeSheet.new()
+	var cursor := Vector2i.ZERO
+	var row_height := 0
+	for i in range(positions.size()-1,-1,-1):
+		var p := positions[i]
+		var stamp := images.pop_back() as Image
+		var corner := Vector2i(p.floor())-TREE_ORIGIN
+		var mask := covered.get_region(Rect2i(corner,whole.size))
+		stamp.blit_rect_mask(blank,mask,whole,Vector2i.ZERO)
+		var used := stamp.get_used_rect()
+		if not used.has_area():
+			continue
+		covered.blit_rect_mask(stamp,stamp,used,corner+used.position)
+		if cursor.x+used.size.x>SHEET_SIZE:
+			cursor = Vector2i(0,cursor.y+row_height+1)
+			row_height = 0
+		if cursor.y+used.size.y>SHEET_SIZE:
+			finish_sheet(sheet,page,SHEET_SIZE)
+			sheet = TreeSheet.new()
+			page = Image.create(SHEET_SIZE,SHEET_SIZE,false,Image.FORMAT_RGBA8)
+			cursor = Vector2i.ZERO
+			row_height = 0
+		page.blit_rect(stamp,used,cursor)
+		var art := TreeArt.new()
+		art.root = p
+		art.offset = p.floor()-p+Vector2(used.position-TREE_ORIGIN)
+		art.region = Rect2i(cursor,used.size)
+		art.sheet = sheet
+		var cell := tree_cell(p)
+		if not forest_cells.has(cell):
+			forest_cells[cell] = []
+		forest_cells[cell].append(art)
+		cursor.x += used.size.x+1
+		row_height = maxi(row_height,used.size.y)
+	finish_sheet(sheet,page,cursor.y+row_height)
+
+func finish_sheet(sheet: TreeSheet,page: Image,height: int):
+	page.crop(SHEET_SIZE,height)
+	sheet.mask.create_from_image_alpha(page)
+	sheet.texture = ImageTexture.create_from_image(page)
+
+func tree_cell(at: Vector2) -> Vector2i:
+	return Vector2i((at/TREE_CELL).floor())
+
+func bind_forest(actors: Node2D,hero: CharacterBody2D):
+	actor_layer = actors
+	local_player = hero
+	update_cells(tree_cell(hero.position))
+	visibility_changed.connect(reset_canopies)
+
+func reset_canopies():
+	for sprite in fading:
+		if is_instance_valid(sprite):
+			sprite.modulate.a = 1.0
+	fading.clear()
+
+# Nested Y-sorting puts both players and all visible trees in one depth order.
+# Only the camera neighbourhood needs sprite nodes, even on a very large map.
+func update_cells(center: Vector2i):
+	if center==last_cell:
+		return
+	last_cell = center
+	var nearby := Rect2i(center-Vector2i(2,2),Vector2i(5,5))
+	for key in visible_cells.keys():
+		if not nearby.has_point(key):
+			var old: Node2D = visible_cells[key]
+			for sprite in old.get_children():
+				fading.erase(sprite)
+			old.hide()
+			old.queue_free()
+			visible_cells.erase(key)
+	for y in range(nearby.position.y,nearby.end.y):
+		for x in range(nearby.position.x,nearby.end.x):
+			var key := Vector2i(x,y)
+			if visible_cells.has(key) or not forest_cells.has(key):
+				continue
+			var group := Node2D.new()
+			group.y_sort_enabled = true
+			actor_layer.add_child(group)
+			visible_cells[key] = group
+			for art: TreeArt in forest_cells[key]:
+				var sprite := Sprite2D.new()
+				sprite.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+				sprite.texture = art.sheet.texture
+				sprite.region_enabled = true
+				sprite.region_rect = Rect2(art.region)
+				sprite.centered = false
+				sprite.offset = art.offset
+				sprite.position = art.root
+				group.add_child(sprite)
+
+func covers_body(art: TreeArt,body: Rect2i) -> bool:
+	var top_left := Vector2i((art.root+art.offset).round())
+	var area := Rect2i(top_left,art.region.size).intersection(body)
+	if not area.has_area():
+		return false
+	var start := area.position-top_left+art.region.position
+	for y in range(start.y,start.y+area.size.y):
+		for x in range(start.x,start.x+area.size.x):
+			if art.sheet.mask.get_bit(x,y):
+				return true
+	return false
+
+func update_canopies(delta: float):
+	for sprite in fading:
+		fading[sprite] = 1.0
+	if local_player.is_multiplayer_authority() and local_player.is_visible_in_tree():
+		var feet := local_player.position
+		var body: Sprite2D = local_player.body
+		var bounds := (body.transform*body.get_rect()).grow(-2.0)
+		var rect := Rect2i((feet+bounds.position).floor(),bounds.size.ceil())
+		# Only roots to the south can draw over this player.
+		var first := tree_cell(feet-Vector2(56,0))
+		var last := tree_cell(feet+Vector2(56,94))
+		for y in range(first.y,last.y+1):
+			for x in range(first.x,last.x+1):
+				var key := Vector2i(x,y)
+				if not visible_cells.has(key):
+					continue
+				var trees: Array = forest_cells[key]
+				for i in trees.size():
+					var art: TreeArt = trees[i]
+					if feet.y>=art.root.y or absf(feet.x-art.root.x)>56:
+						continue
+					if covers_body(art,rect):
+						fading[visible_cells[key].get_child(i)] = 0.4
+	for sprite in fading.keys():
+		var target: float = fading[sprite]
+		var alpha := lerpf(sprite.modulate.a,target,1.0-exp(-18.0*delta))
+		if absf(alpha-target)<0.005:
+			alpha = target
+			if target==1.0:
+				fading.erase(sprite)
+		sprite.modulate.a = alpha
+
 func paint():
 	im = Image.create(3072,2304,false,Image.FORMAT_RGBA8)
 	im.fill(Color("0b1620"))
@@ -394,13 +587,7 @@ func paint():
 		if im.get_pixelv(Vector2i(p)).r<0.06 and not Geometry2D.is_point_in_polygon(p,rim):
 			forest.append(p)
 	forest.sort_custom(func(a,b): return a.y<b.y)
-	for p in forest:
-		if p.distance_to(GATE)<101 or p.distance_to(CRYPT)<104:
-			continue
-		if rng.randf()<0.14:
-			rock(p,22)
-		else:
-			tree(p,true)
+	paint_forest(forest)
 	for i in 84000:
 		var p := Vector2(rng.randi_range(6,3060),rng.randi_range(7,2290))
 		var c := im.get_pixelv(Vector2i(p))
@@ -428,6 +615,9 @@ func _process(delta):
 	var view := get_viewport().get_camera_2d()
 	if view:
 		fireflies.position = view.global_position
+		if actor_layer and is_visible_in_tree():
+			update_cells(tree_cell(view.global_position))
+			update_canopies(delta)
 	queue_redraw()
 
 func _draw():

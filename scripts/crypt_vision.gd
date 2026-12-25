@@ -7,6 +7,7 @@ signal view_changed
 const FIELD = Vector2(896,704)
 const MASK = preload("res://scripts/crypt_mask.gdshader")
 const REACH = 590.0
+const VEIL_Z = 4000
 var screen := SubViewport.new()
 var shade := ShaderMaterial.new()
 var light: PointLight2D
@@ -85,12 +86,12 @@ func setup(points: PackedVector2Array,tiles: Image,stone: Texture2D):
 	screen.add_child(projections)
 	projections.configure(points)
 
-	# Composite in world space, after actors and even additive spells. The HUD
-	# lives on its own CanvasLayer and is never rendered through this material.
+	# Keep the dungeon covered. Reserve higher Z values for the sword star
+	# crossing a wall, without revealing the scenery or enemies underneath.
 	var veil := Polygon2D.new()
 	veil.name = "SightMask"
 	veil.z_as_relative = false
-	veil.z_index = 4095
+	veil.z_index = VEIL_Z
 	var extent := Vector2(stone.get_size())+FIELD
 	veil.polygon = PackedVector2Array([-FIELD,Vector2(extent.x,-FIELD.y),extent,Vector2(-FIELD.x,extent.y)])
 	shade.shader = MASK
@@ -151,7 +152,10 @@ func leave():
 	actor_root = null
 
 func refresh():
-	var eye := to_local(hero.global_position)
+	# A star vertex can lie in solid stone. Never cast sight rays from there.
+	var anchor: Vector2 = hero.get_parent().to_global(hero.save_position())
+	light.global_position = anchor
+	var eye := to_local(anchor)
 	if eye==prior:
 		return
 	prior = eye

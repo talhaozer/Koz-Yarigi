@@ -30,6 +30,7 @@ func open():
 		game.drops.open_chest(chest_id)
 		return
 	if hidden_cache:
+		game.drops.roll_dungeon(position)
 		var missing: int = game.quests.missing_book()
 		game.drop_relic(missing if missing>=0 else game.quests.rng.randi_range(8,11),position+Vector2(17,6))
 	elif not game.quests.books[book]:

@@ -22,6 +22,7 @@ config/features=PackedStringArray("4.7", "GL Compatibility")
 
 NetworkManager="*res://scripts/NetworkManager.gd"
 SaveManager="*res://scripts/SaveManager.gd"
+LocalSettings="*res://scripts/LocalSettings.gd"
 
 [display]
 

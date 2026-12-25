@@ -1,5 +1,6 @@
 extends Control
 
+const Inventory = preload("res://scripts/inventory.gd")
 const Slot = preload("res://scripts/inventory_slot.gd")
 const Art = preload("res://scripts/art.gd")
 const Relic = preload("res://scripts/relic_art.gd")
@@ -156,9 +157,17 @@ func describe(kind: String,id: int,count: int,taken: bool=false) -> Dictionary:
 		"owned":
 			item.icon = q.icon(id)
 			item.title = q.title(id,game.player.role)
-			item.type = "Yüzük" if q.PART[id]==game.inventory.RING else "Zırh / "+q.SLOTS[q.PART[id]]
+			match q.PART[id]:
+				Inventory.RING: item.type = "Yüzük"
+				Inventory.SHIELD: item.type = "Kalkan / Sol el"
+				Inventory.CHARM: item.type = "Tılsım / Sol el"
+				_: item.type = "Zırh / "+q.SLOTS[q.PART[id]]
 			item.rarity = q.MAT[id]
-			item.effect = q.BONUS[id]
+			item.effect = game.inventory.description(id)
+			item.upgrade_level = Inventory.level(id)
+			if Inventory.catalog_ring(id):
+				item.type = Inventory.Rings.item(Inventory.base(id)).type
+				item.passive = Inventory.Rings.passive_text(Inventory.base(id))
 			item.hint = "Sağ tık  •  Çıkar / Yere At" if taken else "Sağ tık  •  Kuşan / Yere At"
 		"books":
 			item.icon = Relic.icon(id)
@@ -172,9 +181,19 @@ func describe(kind: String,id: int,count: int,taken: bool=false) -> Dictionary:
 			item.title = Relic.GEMS[id]
 			item.type = "Mücevher"
 			item.rarity = 3
-			item.effect = "Görevde teslim edilir."
+			item.effect = "Görevlerde ve demircide kullanılır."
 			item.hint = "Sağ tık  •  Yere At"
 	return item
+
+func upgraded_stack(id: int):
+	# Keep the player's hand-arranged grid when the final spare copy moves up.
+	if game.inventory.can_give("owned",id):
+		return
+	var after := "owned"+str(Inventory.stack(Inventory.base(id),Inventory.level(id)+1))
+	for tab in [0,2]:
+		var at: int = layouts[tab].find("owned"+str(id))
+		if at>=0 and not layouts[tab].has(after):
+			layouts[tab][at] = after
 
 func reconcile(order: Array,keys: Array):
 	# Keep holes deliberately left by the player. New loot fills the
@@ -231,10 +250,13 @@ func rebuild():
 	item_count = groups[selected].size()
 	for key in layouts[selected]:
 		items.append(catalog.get(key,{}))
-	for id in game.quests.worn:
+	for slot in game.quests.worn.size():
+		var id: int = game.quests.worn[slot]
 		var info := {} if id<0 else describe("owned",id,1,true)
 		equipped.append(info)
 		if id>=0:
+			info.slot = slot
+			info.key += "@"+str(slot)
 			catalog[info.key] = info
 	while grid.get_child_count()<items.size():
 		var index := grid.get_child_count()
@@ -262,7 +284,7 @@ func item_at(slot: Slot) -> Dictionary:
 	return list[slot.index] if slot.index<list.size() else {}
 
 func slot_for(item: Dictionary) -> int:
-	return game.quests.worn.find(item.id) if item.kind=="owned" else -1
+	return item.get("slot",-1)
 
 func select_slot(slot: Slot,right: bool,at: Vector2):
 	close_context()
@@ -293,12 +315,14 @@ func accepts_drop(target: Slot,data: Variant) -> bool:
 	return item.kind=="owned" and game.inventory.fits(item.id,target.index)
 
 func equip_item(item: Dictionary,to: int,from_cell: int=-1):
-	if not game.quests.equip(item.id,game,to):
+	if not game.quests.equip(item.id,game,to,slot_for(item)):
 		return
 	if to>=0 and from_cell>=0:
 		var old: Dictionary = equipped[to]
-		if not old.is_empty():
-			layouts[selected][from_cell] = old.key
+		if not old.is_empty() and item.count==1:
+			var key: String = old.kind+str(old.id)
+			if not layouts[selected].has(key):
+				layouts[selected][from_cell] = key
 	say(game.quests.note)
 
 func place_drop(target: Slot,data: Dictionary):
@@ -308,12 +332,12 @@ func place_drop(target: Slot,data: Dictionary):
 		equip_item(item,target.index,-1 if src.gear else src.index)
 	else:
 		if src.gear:
-			if not game.quests.equip(item.id,game,-1):
+			if not game.quests.equip(item.id,game,-1,src.index):
 				return
 			say(game.quests.note)
 			if selected==1:
 				selected = 0
-		place_in_bag(layouts[selected],item.key,target.index)
+		place_in_bag(layouts[selected],item.kind+str(item.id),target.index)
 	rebuild()
 
 func setup_context():
@@ -481,6 +505,9 @@ func cell(canvas: Control,r: Rect2,item: Dictionary,hot: bool):
 	var side := 22 if r.size.x>30 else 21
 	var pos := (r.get_center()-Vector2.ONE*side*0.5).floor()
 	canvas.draw_texture_rect(item.icon,Rect2(pos,Vector2.ONE*side),false)
+	if item.get("upgrade_level",0)>0:
+		canvas.draw_rect(Rect2(r.position+Vector2(1,1),Vector2(13,10)),INK)
+		canvas.draw_string(ThemeDB.fallback_font,r.position+Vector2(1,9),"+"+str(item.upgrade_level),HORIZONTAL_ALIGNMENT_CENTER,13,8,GOLD)
 	if not item.taken:
 		var count := "×"+str(item.count)
 		if item.count>99999:
@@ -512,17 +539,21 @@ func decorate(canvas: Control,r: Rect2,slot: Button,item: Dictionary):
 			canvas.draw_rect(Rect2(point,Vector2(4,4)),GOLD)
 
 func inspected() -> Dictionary:
+	# Preview another item on hover, then return to the pinned selection.
+	var slot := gear.find(hover)
+	if not context.visible and dragging.is_empty():
+		if hover and hover.get_parent()==grid and hover.get_index()<items.size():
+			var hovered: Dictionary = items[hover.get_index()]
+			if not hovered.is_empty():
+				return hovered
+		if slot>=0 and not equipped[slot].is_empty():
+			return equipped[slot]
 	if catalog.has(pinned):
 		return catalog[pinned]
-	if hover and hover.get_parent()==grid and hover.get_index()<items.size():
-		return items[hover.get_index()]
-	var slot := gear.find(hover)
 	if slot>=0:
-		if not equipped[slot].is_empty():
-			return equipped[slot]
 		return {"title":game.inventory.SLOTS[slot],"icon":empty_icon(slot),"type":"Aksesuar" if slot>=4 else "Zırh",
-			"rarity":0,"effect":"İki el de yüzük kabul eder." if slot>=4 else "Boş ekipman yuvası",
-			"hint":"Sol yüzük / Tılsım" if slot==4 else ("Sağ yüzük" if slot==5 else "Çantadan kuşan")}
+			"rarity":0,"effect":"Yüzük, kalkan veya tılsım" if slot==4 else ("Yüzük veya tılsım" if slot==5 else "Boş ekipman yuvası"),
+			"hint":"Çantadan kuşan"}
 	return {}
 
 func empty_icon(slot: int) -> Texture2D:
@@ -612,7 +643,7 @@ func draw_hero():
 	text_at(181,227,second,9,MUTED,128)
 
 func number(value: float) -> String:
-	return String.num(value,2).trim_suffix(".0")
+	return String.num(value,2).trim_suffix(".0").replace(".",",")
 
 func stat(y: int,label: String,value: String,color: Color=IVORY):
 	text_at(321,y,label,9,MUTED)
@@ -630,11 +661,11 @@ func draw_stats():
 	draw_rect(Rect2(321,45,70.0*p.hp/p.max_health,4),red)
 	draw_rect(Rect2(396,45,70,4),INK)
 	draw_rect(Rect2(396,45,70.0*s.xp/s.needed,4),JADE)
-	stat(60,"Hasar","%.2f × 2" % (dmg*0.52) if p.archer and p.rank("twin") else number(dmg))
+	stat(60,"Hasar","%.2f × 2" % (p.scaled_damage(p.basic_damage()*0.52)) if p.archer and p.rank("twin") else number(dmg))
 	stat(72,"Savunma",str(game.quests.defense()))
-	stat(84,"Hareket hızı","%d px/sn" % roundi(93*p.speed_factor()))
+	stat(84,"Hareket hızı",number(93*p.speed_factor())+" px/sn")
 	stat(96,"Can çalma",number(p.life_per_hit())+" / vuruş")
-	var reduction: float = 100*(1-p.wave_delay()/5.0) if p.mage else 0
+	var reduction: float = 100*(1-p.wave_delay()/5.0) if p.mage else game.inventory.total("cdr")
 	stat(108,"Bekleme (CDR)","%"+number(reduction))
 	stat(120,"Saldırı hızı","%.2f / sn" % (1.0/p.action_delay()))
 	text_at(321,132,"YÜKSELTMELER",9,GOLD)
@@ -655,8 +686,14 @@ func draw_info(item: Dictionary):
 	text_at(365,178,item.title,10,IVORY,98,HORIZONTAL_ALIGNMENT_LEFT)
 	text_at(365,190,item.type+("  ×"+str(item.count) if item.get("count",0)>1 else ""),9,MUTED,98,HORIZONTAL_ALIGNMENT_LEFT)
 	text_at(365,202,RARITY[item.rarity] if item.has("kind") else "Boş",9,c)
-	text_at(327,215,item.effect,10,JADE,133,HORIZONTAL_ALIGNMENT_LEFT)
-	text_at(327,230,item.hint,9,GOLD,133)
+	var passive: String = item.get("passive","")
+	if passive.is_empty():
+		text_at(327,215,item.effect,10,JADE,133,HORIZONTAL_ALIGNMENT_LEFT)
+		text_at(327,230,item.hint,9,GOLD,133)
+	else:
+		text_at(327,213,item.effect,9,JADE,133,HORIZONTAL_ALIGNMENT_LEFT)
+		text_at(327,223,passive,9,c,133,HORIZONTAL_ALIGNMENT_LEFT)
+		text_at(327,234,item.hint,9,GOLD,133)
 
 func draw_footer():
 	var q = game.quests

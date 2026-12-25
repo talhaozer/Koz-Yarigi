@@ -38,6 +38,7 @@ var home: Button
 var full: Button
 var window: Button
 var sliders := {}
+var sound_check := AudioStreamPlayer.new()
 var sections := {}
 var expected := ""
 var banner := Label.new()
@@ -96,6 +97,12 @@ func _ready():
 	save = btn(Page.PAUSE,"Oyunu Kaydet",Rect2(144,113,192,25),SaveManager.request_save)
 	settings = btn(Page.PAUSE,"Ayarlar",Rect2(144,142,192,25),show_page.bind(Page.SETTINGS))
 	home = btn(Page.PAUSE,"Ana Menüye Dön",Rect2(144,171,192,25),SaveManager.return_to_menu)
+	# Give immediate local feedback even when the solo world is paused.
+	sound_check.process_mode = Node.PROCESS_MODE_ALWAYS
+	sound_check.bus = "SFX"
+	sound_check.stream = game.sound.bank["equip"]
+	sound_check.volume_db = -10
+	add_child(sound_check)
 	slider("master",75)
 	slider("sfx",116)
 	full = btn(Page.SETTINGS,"Tam Ekran",Rect2(129,160,108,22),display.bind(true))
@@ -154,12 +161,14 @@ func btn(section: int,title: String,rect: Rect2,callback: Callable,primary: bool
 
 func slider(key: String,y: int):
 	var s := HSlider.new()
+	s.process_mode = Node.PROCESS_MODE_ALWAYS
+	s.mouse_filter = Control.MOUSE_FILTER_STOP
 	s.focus_mode = Control.FOCUS_NONE
 	s.position = Vector2(129,y)
 	s.size = Vector2(222,15)
 	s.max_value = 100
 	s.step = 1
-	s.value = SaveManager.settings[key]
+	s.value = LocalSettings.values[key]
 	var track := style(DARK,LINE)
 	track.content_margin_top = 3
 	track.content_margin_bottom = 3
@@ -170,13 +179,19 @@ func slider(key: String,y: int):
 	s.add_theme_icon_override("grabber",handle)
 	s.add_theme_icon_override("grabber_highlight",handle)
 	s.value_changed.connect(func(value):
-		SaveManager.set_option(key,value)
+		LocalSettings.set_option(key,value)
 		queue_redraw())
+	s.drag_ended.connect(finish_volume_change)
 	sliders[key] = s
 	put(Page.SETTINGS,s)
 
+func finish_volume_change(changed: bool):
+	LocalSettings.flush()
+	if changed and LocalSettings.values.master>0 and LocalSettings.values.sfx>0:
+		sound_check.play()
+
 func display(enabled: bool):
-	SaveManager.set_option("fullscreen",enabled)
+	LocalSettings.set_option("fullscreen",enabled)
 	sync_mode()
 
 func sync_mode():
@@ -192,6 +207,8 @@ func show_page(next: int):
 		for control in sections[section]:
 			control.visible = section==page
 	if page==Page.SETTINGS:
+		for key in sliders:
+			sliders[key].set_value_no_signal(LocalSettings.values[key])
 		sync_mode()
 	elif page==Page.PAUSE:
 		save.disabled = not multiplayer.is_server()
@@ -279,6 +296,8 @@ func start_new_host():
 func start():
 	if NetworkManager.peer or game.started:
 		return
+	var ip := address.text.strip_edges()
+	LocalSettings.use_second_window(action=="join" and (ip.begins_with("127.") or ip=="::1" or ip in IP.get_local_addresses()))
 	if action=="join":
 		SaveManager.slot = 0
 		SaveManager.session = {}
@@ -314,7 +333,7 @@ func cancel_room():
 
 func go_back():
 	if page==Page.SETTINGS:
-		SaveManager.flush_settings()
+		LocalSettings.flush()
 		show_page(Page.PAUSE)
 	elif page==Page.PAUSE:
 		if not SaveManager.exiting:

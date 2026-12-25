@@ -144,15 +144,16 @@ func take_damage(amount: float,dir: Vector2,push: float=-1):
 	if camp.game.coop.active:
 		camp.game.coop.hit(self,amount,dir,push)
 		return
-	amount = player.scaled_damage(amount)
-	apply_hit(amount,maxf(0,snappedf(health-amount,0.001)),dir,push)
+	camp.game.coop.commit(self,net_id,player.scaled_damage(amount),dir,push,1,camp.game.dealing_ultimate)
 
 func apply_hit(amount: float,hp: float,dir: Vector2,push: float):
-	camp.alert()
+	if camp.game.coop.dot_kind==0:
+		camp.alert()
 	health = hp
 	flash = 0.1
 	body.material.set_shader_parameter("flash",1.0)
-	knock = dir*(push if push>=0 else (226 if amount>=30 else 119))/size_factor
+	if camp.game.coop.dot_kind==0:
+		knock = dir*(push if push>=0 else (226 if amount>=30 else 119))/size_factor
 	hit.emit(position,amount,health==0,tint)
 	if health==0:
 		collision_layer = 0

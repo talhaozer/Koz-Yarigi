@@ -29,6 +29,15 @@ const PATCHES = {
 	"equip":[[STEEL,1900,1650,0.24,0.073],[STEEL,1120,1010,0.24,0.16,0.069],[PINK,1750,165,0.53,0.104,0.075]],
 	"trade":[[BELL,1865,1865,0.19,0.16],[STEEL,2100,2060,0.09,0.086,0.056],[BELL,2794,2794,0.15,0.26,0.103]]
 }
+const ANVIL = [[SINE,188,64,0.52,0.13,0,0.003],[PINK,810,210,0.35,0.066],
+		[STEEL,1104,1030,0.33,0.27,0.004],[BELL,2281,2260,0.14,0.47,0.009],
+		[BELL,3387,3380,0.06,0.29,0.011],[STEEL,944,931,0.10,0.26,0.081]]
+const GRASS_LAYERS = [[PINK,570,100,0.43,0.115,0,0.009],[SINE,125,61,0.13,0.085,0,0.006],
+	[AIR,1900,450,0.19,0.11,0.018,0.014],[AIR,2400,480,0.12,0.078,0.049,0.009]]
+const GRASS_COUNT := 3
+const STONE_COUNT := 6
+const STEP_DB := -9.5
+const HEARING_RADIUS := 290.0
 static var bank := {}
 var active := {}
 var rng := RandomNumberGenerator.new()
@@ -39,11 +48,83 @@ func _ready():
 	if bank.is_empty():
 		for key in PATCHES:
 			bank[key] = synth(PATCHES[key])
+		for variant in GRASS_COUNT:
+			bank["grass"+str(variant)] = synth(GRASS_LAYERS)
+		for variant in STONE_COUNT:
+			var dry := stone_contact()
+			bank["stone"+str(variant)] = to_wave(dry)
+			bank["cave"+str(variant)] = to_wave(cave_reflections(dry))
+		bank["anvil"] = synth(ANVIL)
+	rng.randomize()
+
+# Two cascaded band-pass sections soften the edges of the grit spectrum.
+# The unfiltered excitation is never mixed into the output.
+func sole_texture(samples: int,center: float) -> PackedFloat32Array:
+	var noise := PackedFloat32Array()
+	noise.resize(samples)
+	for i in samples:
+		noise[i] = rng.randf_range(-1.0,1.0)
+	var omega := TAU*center/RATE
+	var alpha := sin(omega)/(2.0*0.8)
+	var b := alpha/(1.0+alpha)
+	var a1 := -2.0*cos(omega)/(1.0+alpha)
+	var a2 := (1.0-alpha)/(1.0+alpha)
+	for stage in 2:
+		var x1 := 0.0
+		var x2 := 0.0
+		var y1 := 0.0
+		var y2 := 0.0
+		for i in samples:
+			var x := noise[i]
+			var y := b*(x-x2)-a1*y1-a2*y2
+			noise[i] = y
+			x2 = x1
+			x1 = x
+			y2 = y1
+			y1 = y
+	return noise
+
+func stone_contact() -> PackedFloat32Array:
+	var high := rng.randf_range(158.0,180.0)
+	var low := rng.randf_range(110.0,119.0)
+	var decay := rng.randf_range(0.025,0.035)
+	var contact := rng.randf_range(0.030,0.039)
+	var delay := rng.randf_range(0.008,0.014)
+	var pressure := rng.randf_range(0.27,0.39)
+	var count := roundi(0.072*RATE)
+	var mix := sole_texture(count,rng.randf_range(1300.0,1540.0))
+	var phase := 0.0
+	for i in count:
+		var t := float(i)/RATE
+		phase += TAU*(low+(high-low)*exp(-t/0.009))/RATE
+		var heel := smoothstep(0.0,0.0035,t)*exp(-t/decay)*(1.0-smoothstep(0.032,0.071,t))
+		var u := clampf((t-delay)/contact,0.0,1.0)
+		var sole := smoothstep(0.0,0.10,u)*(1.0-smoothstep(0.18,1.0,u))
+		# The sole settles a little later than the initial heel contact.
+		sole *= 0.68+0.32*cos(TAU*1.6*(u-0.14))
+		mix[i] = 0.255*heel*sin(phase)+pressure*sole*mix[i]
+	return mix
+
+func cave_reflections(dry: PackedFloat32Array) -> PackedFloat32Array:
+	var wet := dry.duplicate()
+	wet.resize(dry.size()+roundi(0.095*RATE))
+	# Separate taps from the dry sample, never from each other's tails.
+	for tap in [[0.045,0.16,1350.0],[0.095,0.085,820.0]]:
+		var offset := roundi(tap[0]*RATE)
+		var factor := 1.0-exp(-TAU*tap[2]/RATE)
+		var muted := 0.0
+		for i in dry.size():
+			muted += factor*(dry[i]-muted)
+			wet[offset+i] += muted*tap[1]
+	return wet
 
 func synth(layers: Array) -> AudioStreamWAV:
 	var mix := PackedFloat32Array()
 	for layer in layers:
 		add_voice(mix,layer)
+	return to_wave(mix)
+
+func to_wave(mix: PackedFloat32Array) -> AudioStreamWAV:
 	var bytes := PackedByteArray()
 	bytes.resize(mix.size()*2)
 	for i in mix.size():
@@ -103,7 +184,7 @@ func play(key: String):
 		voice.bus = "SFX"
 		voice.stream = bank[key]
 		voice.max_polyphony = 5 if key in ["xp","slash","bow"] else 1
-		if key in ["level","drink","trade","equip","quest","xp"]:
+		if key in ["level","drink","trade","equip","quest","xp","anvil"]:
 			voice.process_mode = Node.PROCESS_MODE_ALWAYS
 		add_child(voice)
 		active[key] = voice
@@ -121,3 +202,20 @@ func stop_loops():
 	for key in ["beam","wind"]:
 		if active.has(key):
 			active[key].stop()
+
+func footstep(voice: AudioStreamPlayer,surface: String,distance: float=-1.0):
+	# Each avatar owns a separate voice. Two simultaneous steps cannot cut
+	# one another off or change the other player's gain.
+	var gain := 1.0
+	if distance>=0:
+		if distance>=HEARING_RADIUS:
+			return
+		gain = 0.48*pow(1.0-distance/HEARING_RADIUS,1.5)
+	var count := GRASS_COUNT if surface=="grass" else STONE_COUNT
+	var variant := rng.randi_range(0,count-1)
+	if voice.stream==bank[surface+str(variant)]:
+		variant = (variant+rng.randi_range(1,count-1))%count
+	voice.stream = bank[surface+str(variant)]
+	voice.pitch_scale = rng.randf_range(0.93,1.07)
+	voice.volume_db = linear_to_db(maxf(0.0001,gain))+STEP_DB+rng.randf_range(-1.5,1.0)
+	voice.play()

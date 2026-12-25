@@ -1,4 +1,4 @@
-# Köz Yarığı v19 — Kesintisiz co-op
+# Köz Yarığı v21 — Kişisel av ve ekipman
 
 Tek başına veya iki kişi oynanan, üç kayıt yuvalı bir aksiyon RPG’si. Godot 4.3+ için GDScript ile hazırlandı. Godot 4.7.1 ile test edildi. Haritayı, karakterleri, efektleri ve sesleri oyun üretir. İnternet, harici görsel ve ses dosyası gerekmez.
 
@@ -20,14 +20,14 @@ Esc menüsündeki **Ayarlar** ile ana ses, efekt sesi ve ekran modunu değiştir
 
 ## Birlikte oynama
 
-1. İki oyuncu da v19 kullanır. Kayıt dosyası oda sahibinde tutulur. Bir yuvada bir misafir profili vardır. Yeniden katılan kişi kimliğine bakılmadan bu profili devralır. Bu yüzden aynı yuvayı aynı arkadaşınla kullan.
+1. İki oyuncu da v21 kullanır. Kayıt dosyası oda sahibinde tutulur. Bir yuvada bir misafir profili vardır. Yeniden katılan kişi kimliğine bakılmadan bu profili devralır. Bu yüzden aynı yuvayı aynı arkadaşınla kullan.
 2. İlk oyuncu **Oda Kur (Co-op)** düğmesiyle UDP 7777 üzerinde bir oda açar. İkinci oyuncu gelene kadar bekler. Esc veya İptal ile bağlantıdan vazgeçebilir.
 3. İkinci oyuncu **IP Adresi** alanına oda sahibinin yerel ağ IP adresini yazıp **Odaya Katıl** düğmesine tıklar ve karakter seçimini onaylar. Aynı bilgisayarda iki ayrı oyun penceresiyle deniyorsan 127.0.0.1 kullan. Bu adres diğer bilgisayarlara bağlanmaz.
 4. İlk oyunda ikiniz de Köz Meydanı’nda başlarsınız. Mevcut dünyada her oyuncu kaldığı bölgeden devam eder. Solo kayda ilk kez katılan misafir seçtiği karakterle Meydan’da başlar. Host tek başına devam ederse misafir profili ve çantaları sonraki co-op oturumuna kadar korunur.
 
 Bağlantı doğrudan ENet üzerinden kurulur. Güvendiğin oyuncularla erişilebilir bir yerel ağda kullan. Oda listesi, aracı sunucu ve otomatik port yönlendirmesi yoktur. İki kişi ayrı ağlardaysa iki makine arasında UDP 7777 üzerinden doğrudan erişim gerekir.
 
-Oda sahibi düşmanları, hasar sonuçlarını, XP kürelerini ve geçişleri yönetir. İki kişi oynarken orman ve zindan düşmanlarının canı 1,6 katına çıkar. Ejderha 1800 canla başlar. Tek başına oynarken yaratıkların normal canları korunur ve Ejderha 1000 canla başlar. Av, kamp temizleme, Kül Muhafızı ve Ejderha hedefleri iki oyuncu için birlikte ilerler. Eşya teslimleri, keşif, envanterler ve yükseltmeler kişiseldir. Görev koşullarını iki oyuncu için de oda sahibi belirler.
+Oda sahibi düşmanları, hasar sonuçlarını, XP kürelerini ve geçişleri yönetir. İki kişi oynarken orman ve zindan düşmanlarının canı 1,6 katına çıkar. Ejderha 1800 canla başlar. Tek başına oynarken yaratıkların normal canları korunur ve Ejderha 1000 canla başlar. Görevlerdeki av, kamp temizleme, Kül Muhafızı ve Ejderha hedefleri iki oyuncu için birlikte ilerler. Sol üstte ise sadece senin harcanabilir av hakkın görünür. Son vuruşu yaptığın her yaratık bir av hakkı kazandırır. Eşya teslimleri, keşif, envanterler ve yükseltmeler kişiseldir. Görev koşullarını iki oyuncu için de oda sahibi belirler.
 
 Düşman yenildiğinde iki oyuncu farklı bölgedeyse, araları 480 pikselden fazlaysa veya zindanda aralarında duvar varsa XP ve ganimet son vuruşu yapana ayrılır. Sonradan gelen oyuncu bu eşyaları alamaz. Birlikte avlanırken yere düşen mücevher ve kitapları ilk toplayan alır. Her XP küresini bir kişi alabilir. Aynı bölgede ve hayatta olan iki oyuncunun arası en fazla 480 piksel ise toplayan %60, arkadaşı %40 XP kazanır. Zindanda araya duvar girerse paylaşım durur. Küçük kürelerdeki yuvarlama farkı bir sonraki paylaşıma aktarılır. Solo oynarken veya paylaşım şartları sağlanmadığında toplayan XP’nin tamamını alır. Ejderha’yı birlikte yenerseniz mağaradan ayrı zamanlarda çıksanız bile ödül küreleri paylaşılır.
 
@@ -101,13 +101,15 @@ Ormandaki her yaratık, Kül Muhafızı ve ejderha yenildiğinde tek bir mücevh
 
 Tab ile çantayı aç. Kitap ve mücevherleri ekipman ve koleksiyon sekmesinden inceleyebilirsin. Görev ilerlemesi ve ödüller yuvaya kaydedilir.
 
-**Takas** — Meydanın solundaki Mira bir can iksirini güç iksirine, bir güç iksirini hız iksirine, iki XP kristalini bir can iksirine dönüştürür. Altı av hakkı da bir can iksiri eder. Bu hakları harcamak av sayacını değiştirmez.
+**Takas** — Meydanın solundaki Mira bir can iksirini güç iksirine, bir güç iksirini hız iksirine, iki XP kristalini bir can iksirine dönüştürür. Altı av hakkı da bir can iksiri eder. Takas senin av bakiyeni altı azaltır. Ortak görev ilerlemesi korunur. Önceki kayıtlarda son vuruş bilgisi bulunmadığından eski her profil, eski ortak toplamdan kendi harcamaları çıkarılınca kalan bakiyeyle başlar.
 
 **Çanta düzeni** — Eşyayı boş bir kareye sürükleyerek taşı veya dolu bir kareye bırakarak iki eşyanın yerini değiştir. Her sekmenin dizilişi sana özel kaydedilir.
 
-**Kuşanma** — Bir parçayı uygun yuvaya sürükle. Önceki parça çantaya döner. Ekipmanı çıkarmak için çantaya sürükle veya sağ tıkla ve **Çıkar** seçeneğini kullan. Dört zırh parçası da aynı malzemeden olabilir. Başlık ve bacaklık ayrı ayrı 1 savunma, gövde 5 azami can, ayakkabı 2 hız verir. Elmas ayakkabı 3 hız verir. Savunma gelen hasarı azaltır ve bir isabet en az 1 hasar verir.
+**Kuşanma** — Bir parçayı uygun yuvaya sürükle. Önceki parça çantaya döner. Ekipmanı çıkarmak için çantaya sürükle veya sağ tıkla ve **Çıkar** seçeneğini kullan. Dört zırh parçası da aynı malzemeden olabilir. Başlığın malzemesi savunmayı, gövdeninki azami canı, ayakkabınınki hızı belirler. Bacaklık hem savunma hem hız verir. Her eşyanın bonuslarını İnceleme kutusunda, kuşanılmış parçaların toplam etkisini Nitelikler bölümünde görebilirsin. Savunma gelen hasarı azaltır ve bir isabet en az 1 hasar verir.
 
-**Yüzükler** — Köz Yüzüğü azami canı 2, Yel Yüzüğü hızı 1 artırır. İkisi de her iki ele takılabilir. Yüzüğü diğer elin üzerine sürükleyerek yerlerini değiştirebilirsin.
+**Yüzükler ve sol el** — Köz Yüzüğü 2 azami can ve %2 hasar, Yel Yüzüğü 4 hız ve isabet başına 0,5 can çalma sağlar. İkisi de her iki ele takılabilir. Sol ele yüzük yerine kalkan veya tılsım takabilirsin. Kalkan savunma ve azami can, tılsım hasar ve can çalma sağlar.
+
+Bora’nın ilk iki görevi Demir ve Çelik kalkan, Eren’in son iki görevi Altın ve Elmas kalkan verir. Lale’nin ilk iki görevinden Demir ve Çelik tılsım, Saye’nin ilk iki görevinden Altın ve Elmas tılsım kazanırsın. Bu parçalar yukarıdaki ödüllere eklenir. Önceki sürümlerde tamamladığın görevlerin yeni ödülleri de ilk yüklemede çantana gelir.
 
 ## Orman
 
@@ -120,7 +122,7 @@ Mini haritada beyaz nokta sensin. Altın kareler açılmamış sandıkları, kı
 | Güneydoğu | Kızıl Dev | 115 |
 | Güneybatı | Alfa kurt ve iki küçük kurt | 106 |
 
-Kampa yaklaşmak ya da uzaktan bir yaratığa vurmak grubu harekete geçirir. Yeterince uzaklaşıp saldırıyı kesersen hayatta kalanlar yuvalarına döner ve iyileşir. Ormandaki normal kamplarda son yaratığın ölümünden 35 saniye sonra kamp yenilenir. Ormanda hiçbir oyuncu kalmadığında orman bekler. Ejderhayı yendiğinde aynı karakter ve envanterle ormana dönebilirsin.
+Kampa yaklaşmak ya da uzaktan bir yaratığa vurmak grubu harekete geçirir. Yeterince uzaklaşıp saldırıyı kesersen hayatta kalanlar yuvalarına döner ve iyileşir. Kül Muhafızı dahil bütün orman kamplarında son yaratığın ölümünden 35 saniye sonra kamp yenilenir. Ormanda hiçbir oyuncu kalmadığında orman bekler. Ejderhayı yendiğinde aynı karakter ve envanterle ormana dönebilirsin.
 
 Kamp yaratıkları ve 510 canlı Kül Muhafızı öldükleri yerde yeşil XP küreleri bırakır. Yaklaşınca küreler sana doğru çekilir. Tecrübe yalnızca küreler toplandığında eklenir. Kül Muhafızı 145 XP, ejderha 200 XP verir. Ejderha yenildiğinde küreleri ormana dönüşte mağaranın önüne taşınır. Çantadaki XP kristalleri kullanıldığında doğrudan XP verir.
 
@@ -132,7 +134,7 @@ Ormandaki sekiz sandığın her biri bir kez açılır. İksir veya XP kristali 
 
 | Karakter | Q | E | R |
 |---|---|---|---|
-| Savaşçı | Fareye doğru hasarlı atılma | Alevli kılıç | Beş kesikli alev yıldızı |
+| Savaşçı | Fareye doğru hasarlı atılma | Alevli kılıç | Beş kesikli alev yıldızı ve başlangıç noktasına dönüş |
 | Büyücü | Yok | Büyüyen dalga, ikinci basışta patlar | Fareyi izleyen ışın |
 | Okçu | Basılı tutup bırakılan alevli ok | Otomatik yay tareti | On oklu alev novası |
 | Cellat | Gölge Adımı | Tam tur biçme | Hareketli tırpan kasırgası |

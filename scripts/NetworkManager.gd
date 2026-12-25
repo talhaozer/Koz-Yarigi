@@ -6,7 +6,7 @@ signal session_ended
 signal guest_left(peer_id: int)
 const PORT := 7777
 const HOST := 1
-const PROTOCOL := 19
+const PROTOCOL := 26
 var players := {}
 var peer: ENetMultiplayerPeer
 var selected := 0

@@ -26,8 +26,6 @@ var inventory: Inventory
 const GEAR = [["Miğfer","Zırh","Baldır Zırhı","Çizme"],["Şapka","Cübbe","Şalvar","Bot"],["Başlık","Yelek","Dizlik","Çizme"],["Maske","Pelerin","Baldırlık","Çizme"]]
 const PART = Inventory.PART
 const MAT = Inventory.MAT
-const BONUS = ["+1 savunma","+5 azami can","+1 savunma","+3 hız","+2 hız",
-	"+2 azami can","+1 hız","+5 azami can","+1 savunma","+1 savunma","+5 azami can","+2 hız"]
 const TRADES = [[0,1,1],[1,1,2],[3,2,0]]
 var stage := [0,0,0,0,0]
 var active := [false,false,false,false,false]
@@ -52,32 +50,55 @@ var owned: Array:
 var worn: Array:
 	get: return inventory.inventory_data.worn
 	set(value): inventory.inventory_data.worn = value
+var kills := 0
 var spent := 0
 var note := ""
 
+func available_hunts() -> int:
+	return maxi(0,kills-spent)
+
 func defense() -> int:
-	return int(worn[0]>=0)+int(worn[2]>=0)+int(stage[2]==3)
+	return int(inventory.total("defense"))+int(stage[2]==3)
 
 func speed() -> int:
-	return 4*int(stage[4]==3)+(3 if worn[3]==3 else (2 if worn[3]>=0 else 0))+int(worn.has(6))
+	return 4*int(stage[4]==3)+int(inventory.total("speed"))
 
 func title(id: int,role: int) -> String:
+	var suffix := " +%d" % Inventory.level(id) if Inventory.level(id)>0 else ""
+	return base_title(Inventory.base(id),role)+suffix
+
+func base_title(id: int,role: int) -> String:
+	if Inventory.catalog_ring(id):
+		return Inventory.Rings.item(id).title
 	if PART[id]==Inventory.RING:
 		return "Köz Yüzüğü" if id==5 else "Yel Yüzüğü"
-	return METAL[MAT[id]]+" "+GEAR[role][PART[id]]
+	var material: String = METAL[MAT[id]]
+	if PART[id]==Inventory.SHIELD:
+		return material+" Kalkan"
+	if PART[id]==Inventory.CHARM:
+		return material+" Tılsım"
+	return material+" "+GEAR[role][PART[id]]
 
-func equip(id: int,game,destination: int=-2) -> bool:
+func reward_text(npc: int,tier: int) -> String:
+	var extra := Inventory.extra_reward(npc,tier)
+	var text: String = REWARDS[npc-1][tier]
+	return text if extra<0 else text+" + "+title(extra,0)
+
+func equip(id: int,game,destination: int=-2,source: int=-2) -> bool:
 	if destination==-2:
-		destination = -1 if worn.has(id) else inventory.preferred_slot(id)
-	if not inventory.place(id,destination):
+		destination = inventory.preferred_slot(id) if inventory.can_give("owned",id) else -1
+	if not inventory.place(id,destination,source):
 		return false
 	refresh_health(game.player)
 	note = title(id,game.player.role)+(" çıkarıldı" if destination==-1 else " kuşanıldı")
 	game.sound.play("equip")
-	game.drops.record("equip",id,destination)
+	game.drops.record("equip",id,destination,source)
 	return true
 
 func icon(id: int) -> Texture2D:
+	id = Inventory.base(id)
+	if Inventory.catalog_ring(id):
+		return Inventory.Rings.icon(id)
 	if PART[id]==Inventory.RING:
 		var ring := ["...###...","..#wrB#..",".#yrrry#.","#wy###yy#","#y#...#o#","#y#...#o#","#oy...yo#",".#oyyyo#.","..#####.."]
 		if id==6:
@@ -88,7 +109,10 @@ func icon(id: int) -> Texture2D:
 		["..#####..",".#xxxxx#.","#xwxxxxX#","#xxxxxxX#","#X#####X#","#X#...#X#","##.....##"],
 		["###...###","#xx###xx#","#wxxyxxX#","##xxxxx##",".#xxxxX#.",".#XXXXX#.",".#######."],
 		[".#######.",".#xxwxx#.",".#xxXxx#.",".#xx#xx#.",".#xX#xX#.",".#XX#XX#.",".#######."],
-		["..#####..","..#wxx#..","..#xxX#..","..#xxX##.","..#xxxXX#","..#XXXXX#","..#######"]][PART[id]]
+		["..#####..","..#wxx#..","..#xxX#..","..#xxX##.","..#xxxXX#","..#XXXXX#","..#######"],
+		[],
+		["...###...","###wxX###","#wwxxxxX#","#xxxyxxX#","#xxywyxX#",".#xxyxX#.",".#xxxXX#.","..#xXX#..","...###..."],
+		[".#.....#.",".#x...x#.","..#x.x#..","...#x#...","..#wxX#..",".#xxwxX#.","..#xxX#..","...#X#...","....#...."]][PART[id]]
 	for i in rows.size():
 		rows[i] = rows[i].replace("x",["a","A","y","T"][MAT[id]]).replace("X",["v","a","o","t"][MAT[id]])
 	return Art.icon(rows,"armor"+str(id))
@@ -99,7 +123,7 @@ func act(id: int,index: int,game,mirror: bool=false):
 	var bag: Array = inventory.inventory_data.bag
 	if id==0:
 		if index==3:
-			if game.kills-spent<6:
+			if available_hunts()<6:
 				note = "Yeterli av hakkın yok."
 				return
 			spent += 6
@@ -114,6 +138,8 @@ func act(id: int,index: int,game,mirror: bool=false):
 		note = "Takas tamamlandı."
 		if not mirror:
 			game.drops.record("trade",index)
+			if index==3:
+				SaveManager.autosave()
 			game.sound.play("trade")
 		return
 	if not active[id]:
@@ -134,30 +160,33 @@ func act(id: int,index: int,game,mirror: bool=false):
 			"gem": gems[req[1]] -= 1
 			"potion": bag[req[1]] -= req[2]
 			"cost": sacrificed = true
+	var extra := Inventory.extra_reward(id,tier)
+	if extra>=0:
+		inventory.change("owned",extra,1)
 	stage[id] += 1
 	active[id] = false
 	match id*10+tier:
 		10:
 			bag[3] += 2
-			owned[5] = true
-		11: owned[3] = true
+			inventory.change("owned",5,1)
+		11: inventory.change("owned",3,1)
 		12: finished = true
 		20:
-			owned[0] = true
-			owned[4] = true
+			inventory.change("owned",0,1)
+			inventory.change("owned",4,1)
 		21: bag[1] += 2
 		22:
-			owned[7] = true
-			owned[8] = true
-		30: owned[1] = true
+			inventory.change("owned",7,1)
+			inventory.change("owned",8,1)
+		30: inventory.change("owned",1,1)
 		31: bag[0] += 3
 		40:
 			bag[2] += 2
-			owned[6] = true
-		41: owned[2] = true
+			inventory.change("owned",6,1)
+		41: inventory.change("owned",2,1)
 		42:
 			for part in [9,10,11]:
-				owned[part] = true
+				inventory.change("owned",part,1)
 	if mirror:
 		return
 	game.drops.record("reward",id)
@@ -166,7 +195,7 @@ func act(id: int,index: int,game,mirror: bool=false):
 	refresh_health(hero)
 	if id==3 and tier==2:
 		hero.heal(8)
-	note = "Kazandın  •  "+REWARDS[id-1][tier]
+	note = "Kazandın  •  "+reward_text(id,tier)
 	if pinned==id:
 		cycle()
 	game.sound.play("quest")
@@ -176,7 +205,7 @@ func refresh_health(hero):
 	hero.hp = minf(hero.hp,hero.max_health)
 
 func maximum(hero) -> int:
-	return 100+4*hero.rank("vigor")-10*int(sacrificed)+5*int(worn[1]>=0)+8*int(stage[3]==3)+2*int(worn.has(5))
+	return 100+4*hero.rank("vigor")-10*int(sacrificed)+int(inventory.total("health"))+8*int(stage[3]==3)
 
 func _init(items: Inventory=Inventory.new()):
 	inventory = items
@@ -233,7 +262,7 @@ func progress(req: Array,game) -> int:
 		"dragon": return dragons
 		"cost": return 10 if game.player.max_health>10 and not sacrificed else 0
 		"camps": return clears
-		"kills": return game.kills
+		"kills": return game.shared_kills
 	return 0
 
 func label(req: Array,game) -> String:
@@ -263,7 +292,7 @@ func status(req: Array,game) -> String:
 
 func dialogue(id: int,game) -> Array:
 	if id==0:
-		return ["Her altı av bir can iksiri eder.",["1 Can İksiri     →     1 Güç İksiri","1 Güç İksiri     →     1 Hız İksiri","2 XP Kristali     →     1 Can İksiri","6 av     →     1 Can İksiri     (%d av hazır)" % (game.kills-spent)]]
+		return ["Her altı av bir can iksiri eder.",["1 Can İksiri     →     1 Güç İksiri","1 Güç İksiri     →     1 Hız İksiri","2 XP Kristali     →     1 Can İksiri","6 av     →     1 Can İksiri     (%d av hazır)" % available_hunts()]]
 	if stage[id]==3:
 		return ["Görev zinciri tamamlandı.",[]]
 	var title_text: String = TITLES[id-1][stage[id]]
